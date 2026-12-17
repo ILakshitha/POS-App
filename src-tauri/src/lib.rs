@@ -24,7 +24,11 @@ pub fn run() {
                 .add_migrations(DB_URL, migrations())
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![stock::create_product, stock::adjust_stock])
+        .invoke_handler(tauri::generate_handler![
+            stock::create_product,
+            stock::adjust_stock,
+            stock::import_products
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

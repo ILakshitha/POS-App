@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent } from "react";
-import { Boxes, Pencil, Plus, Search } from "lucide-react";
+import { Boxes, FileUp, Pencil, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -7,6 +7,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ErrorBox, touchInput } from "@/components/FormField";
 import { CategoriesPanel } from "@/components/products/CategoriesPanel";
+import { ImportProductsDialog } from "@/components/products/ImportProductsDialog";
 import { ProductFormDialog } from "@/components/products/ProductFormDialog";
 import { StockAdjustDialog } from "@/components/products/StockAdjustDialog";
 import { useCategories, useCurrency, useProducts } from "@/hooks/useCatalog";
@@ -61,6 +62,7 @@ function ProductList() {
   // `undefined` = closed, `null` = adding a new product.
   const [editing, setEditing] = useState<Product | null | undefined>(undefined);
   const [adjusting, setAdjusting] = useState<Product | null>(null);
+  const [importing, setImporting] = useState(false);
 
   /** A scanned barcode ends with Enter: open the product if it is the only match. */
   function searchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
@@ -104,6 +106,9 @@ function ProductList() {
           Show inactive
         </label>
 
+        <Button variant="outline" className="h-11 px-4 text-base" onClick={() => setImporting(true)}>
+          <FileUp /> Import CSV
+        </Button>
         <Button className="h-11 px-4 text-base" onClick={() => setEditing(null)}>
           <Plus /> Add product
         </Button>
@@ -115,7 +120,7 @@ function ProductList() {
         <p className="text-muted-foreground">Loading…</p>
       ) : products.length === 0 ? (
         <p className="py-10 text-center text-muted-foreground">
-          {search || category !== "all" ? "No products match." : "No products yet. Add your first product."}
+          {search || category !== "all" ? "No products match." : "No products yet. Add one, or import your product list from a CSV file."}
         </p>
       ) : (
         <div className="rounded-lg border">
@@ -182,6 +187,7 @@ function ProductList() {
         product={editing ?? null}
         onOpenChange={(open) => !open && setEditing(undefined)}
       />
+      <ImportProductsDialog open={importing} onOpenChange={setImporting} />
       <StockAdjustDialog product={adjusting} onOpenChange={(open) => !open && setAdjusting(null)} />
     </div>
   );

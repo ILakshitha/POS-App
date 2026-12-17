@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getDb } from "./db";
 import type { NewProductInput, ProductInput } from "./productForm";
+import type { ExistingCatalog, ImportProduct } from "./productImport";
 import type { MovementReason } from "./stock";
 
 export type Category = { id: number; name: string; product_count: number };
@@ -132,6 +133,28 @@ export async function adjustStock(
 ): Promise<number> {
   await getDb();
   return invoke<number>("adjust_stock", { productId, changeQty, reason, note: note || null });
+}
+
+// ---------- CSV import ----------
+
+/** Barcodes, names and categories already saved, to check an import against. */
+export async function getExistingCatalog(): Promise<ExistingCatalog> {
+  const db = await getDb();
+  const [products, categories] = await Promise.all([
+    db.select<{ barcode: string | null; name: string }[]>("SELECT barcode, name FROM products"),
+    db.select<{ name: string }[]>("SELECT name FROM categories"),
+  ]);
+  return {
+    barcodes: products.flatMap((p) => (p.barcode ? [p.barcode] : [])),
+    productNames: products.filter((p) => !p.barcode).map((p) => p.name),
+    categories: categories.map((c) => c.name),
+  };
+}
+
+/** All or nothing, in one transaction (Rust: `import_products`). Returns how many were saved. */
+export async function importProducts(products: ImportProduct[]): Promise<number> {
+  await getDb();
+  return invoke<number>("import_products", { products });
 }
 
 // ---------- Settings ----------

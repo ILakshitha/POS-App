@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as catalog from "@/lib/catalog";
 import type { ProductQuery } from "@/lib/catalog";
 import type { NewProductInput, ProductInput } from "@/lib/productForm";
+import type { ImportProduct } from "@/lib/productImport";
 import type { MovementReason } from "@/lib/stock";
 import { DEFAULT_CURRENCY } from "@/lib/money";
 
@@ -68,6 +69,14 @@ export function useUpdateProduct() {
   return useMutation({
     mutationFn: ({ id, product, active }: { id: number; product: ProductInput; active: boolean }) =>
       catalog.updateProduct(id, product, active),
+    onSuccess: invalidate,
+  });
+}
+
+export function useImportProducts() {
+  const invalidate = useInvalidateCatalog();
+  return useMutation({
+    mutationFn: (products: ImportProduct[]) => catalog.importProducts(products),
     onSuccess: invalidate,
   });
 }
