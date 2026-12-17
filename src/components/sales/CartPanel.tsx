@@ -14,12 +14,14 @@ export function CartPanel({
   onDiscount,
   onPay,
   actions,
+  headerAction,
 }: {
   currency: string;
   taxRateBp: number;
   onDiscount: (target: DiscountTarget) => void;
   onPay: () => void;
   actions: ReactNode;
+  headerAction?: ReactNode;
 }) {
   const { cart, setQty, remove, setLineDiscount, setBillDiscount } = useCartStore();
   const totals = cartTotals(cart, taxRateBp);
@@ -29,8 +31,9 @@ export function CartPanel({
     <section aria-label="Bill" className="flex min-h-0 flex-col rounded-xl border bg-card">
       <div className="flex items-center justify-between border-b px-4 py-2.5">
         <h2 className="text-lg font-semibold">Bill</h2>
-        <span className="text-sm text-muted-foreground">
+        <span className="flex items-center gap-3 text-sm text-muted-foreground">
           {totals.itemCount} {totals.itemCount === 1 ? "item" : "items"}
+          {headerAction}
         </span>
       </div>
 

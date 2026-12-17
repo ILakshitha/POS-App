@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search, X } from "lucide-react";
+import { Printer, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ProductGrid } from "@/components/sales/ProductGrid";
@@ -20,6 +20,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useCurrency, useProducts, useTaxRate } from "@/hooks/useCatalog";
+import { useSettings } from "@/hooks/useSettings";
+import { getLastSaleId, printReceipt } from "@/lib/printing";
 import { useBarcodeScanner } from "@/hooks/useBarcodeScanner";
 import { findProductByBarcode, type CategoryFilter, type Product } from "@/lib/catalog";
 import { cartTotals, refreshCart, type Payment } from "@/lib/cart";
@@ -30,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { useCartStore } from "@/stores/cartStore";
 
 type Notice = { tone: "ok" | "error"; text: string } | null;
+type PrintState = { status: "idle" | "printing" | "done" | "error"; message?: string; printed: boolean };
 
 export default function SalesPage() {
   const currency = useCurrency();
@@ -53,6 +56,9 @@ export default function SalesPage() {
   const [recalling, setRecalling] = useState(false);
   const [recallError, setRecallError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [print, setPrint] = useState<PrintState>({ status: "idle", printed: false });
+  const { data: settings } = useSettings();
+  const autoPrint = settings?.auto_print !== "0";
   const { data: heldBills = [] } = useQuery({ queryKey: ["heldBills"], queryFn: listHeldBills });
 
   const dialogOpen = discount !== null || paying || completed !== null || holding || recalling || confirmClear;
@@ -124,11 +130,35 @@ export default function SalesPage() {
       clear();
       setPaying(false);
       setCompleted(result);
+      setPrint({ status: "idle", printed: false });
       void queryClient.invalidateQueries({ queryKey: ["products"] });
+      if (autoPrint) void printSale(result.saleId, false);
     } catch (err) {
       setSaveError(String(err));
     } finally {
       setSaving(false);
+    }
+  }
+
+  /** Prints a receipt. Errors are shown, never thrown: the sale is already saved. */
+  async function printSale(saleId: number, reprint: boolean) {
+    setPrint((p) => ({ ...p, status: "printing" }));
+    try {
+      await printReceipt(saleId, reprint);
+      setPrint({ status: "done", printed: true });
+    } catch (err) {
+      setPrint((p) => ({ ...p, status: "error", message: String(err) }));
+    }
+  }
+
+  async function reprintLast() {
+    const id = await getLastSaleId();
+    if (id === null) return setNotice({ tone: "error", text: "There is no sale to reprint yet." });
+    try {
+      await printReceipt(id, true);
+      setNotice({ tone: "ok", text: "Last receipt reprinted" });
+    } catch (err) {
+      setNotice({ tone: "error", text: String(err) });
     }
   }
 
@@ -261,6 +291,11 @@ export default function SalesPage() {
         taxRateBp={taxRateBp}
         onDiscount={setDiscount}
         onPay={openPayment}
+        headerAction={
+          <Button variant="ghost" className="h-9 px-2 text-sm" onClick={reprintLast}>
+            <Printer /> Reprint last
+          </Button>
+        }
         actions={
           <>
             <Button variant="outline" className="h-12 text-base" disabled={cart.lines.length === 0} onClick={() => setHolding(true)}>
@@ -294,7 +329,31 @@ export default function SalesPage() {
         onCancel={() => setPaying(false)}
         onComplete={finishSale}
       />
-      <SaleCompleteDialog result={completed} currency={currency} onNewSale={newSale} />
+      <SaleCompleteDialog
+        result={completed}
+        currency={currency}
+        onNewSale={newSale}
+        extraActions={
+          completed && (
+            <>
+              {print.status === "error" && (
+                <p role="alert" className="rounded-lg bg-destructive/10 p-2 text-left text-sm text-destructive">
+                  Receipt not printed: {print.message}
+                </p>
+              )}
+              <Button
+                variant="outline"
+                className="h-12 text-base"
+                disabled={print.status === "printing"}
+                onClick={() => printSale(completed.saleId, print.printed)}
+              >
+                <Printer />
+                {print.status === "printing" ? "Printing…" : print.printed ? "Print again" : "Print receipt"}
+              </Button>
+            </>
+          )
+        }
+      />
       <HoldDialog open={holding} onCancel={() => setHolding(false)} onHold={putOnHold} />
       <RecallDialog
         open={recalling}

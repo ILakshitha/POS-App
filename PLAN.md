@@ -96,11 +96,11 @@ Each phase ends with something that runs. Work through the phases in order and t
 ### Phase 3: Receipt printing (week 6)
 
 - [ ] Find out the printer's model and connection (USB or LAN)
-- [ ] `printer.rs` Tauri command: build ESC/POS bytes for header, items, totals, footer, cut
-- [ ] Linux: write to `/dev/usb/lp0` for testing. Windows: raw print through the spooler by printer name. LAN: TCP to port 9100.
-- [ ] Cash drawer kick on cash payments
-- [ ] Settings page: shop name, address, footer, printer choice, test print button
-- [ ] Reprint the last receipt
+- [x] `printer.rs` Tauri command: build ESC/POS bytes for header, items, totals, footer, cut
+- [x] Linux: write to `/dev/usb/lp0` for testing. Windows: raw print through the spooler by printer name. LAN: TCP to port 9100.
+- [x] Cash drawer kick on cash payments
+- [x] Settings page: shop name, address, footer, printer choice, test print button
+- [x] Reprint the last receipt
 
 **Done when:** a sale prints a clean 80 mm receipt and opens the drawer.
 
