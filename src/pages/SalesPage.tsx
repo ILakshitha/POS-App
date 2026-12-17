@@ -27,7 +27,10 @@ import { findProductByBarcode, type CategoryFilter, type Product } from "@/lib/c
 import { cartTotals, refreshCart, type Payment } from "@/lib/cart";
 import { activeProductsById, defaultHoldLabel, deleteHeldBill, holdBill, listHeldBills, takeHeldBill } from "@/lib/heldBills";
 import { beepError, beepOk } from "@/lib/beep";
-import { completeSale, getDefaultSellerId, type SaleResult } from "@/lib/sales";
+import { completeSale, type SaleResult } from "@/lib/sales";
+import { useCurrentShift } from "@/hooks/useShift";
+import { useCurrentUser } from "@/stores/authStore";
+import { Link } from "react-router";
 import { cn } from "@/lib/utils";
 import { useCartStore } from "@/stores/cartStore";
 
@@ -58,6 +61,9 @@ export default function SalesPage() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [print, setPrint] = useState<PrintState>({ status: "idle", printed: false });
   const { data: settings } = useSettings();
+  const user = useCurrentUser();
+  const { data: shift, isLoading: shiftLoading } = useCurrentShift();
+  const noShift = !shiftLoading && !shift;
   const autoPrint = settings?.auto_print !== "0";
   const { data: heldBills = [] } = useQuery({ queryKey: ["heldBills"], queryFn: listHeldBills });
 
@@ -112,6 +118,7 @@ export default function SalesPage() {
 
   function openPayment() {
     if (cart.lines.length === 0) return;
+    if (noShift) return setNotice({ tone: "error", text: "Open a shift before taking payment." });
     setSaveError(null);
     setPaying(true);
   }
@@ -120,9 +127,8 @@ export default function SalesPage() {
     setSaving(true);
     setSaveError(null);
     try {
+      // The user and shift are taken from the Rust session, not sent from here.
       const result = await completeSale({
-        userId: await getDefaultSellerId(),
-        shiftId: null,
         cart,
         payments,
         expectedTotal: totals.grandTotal,
@@ -169,7 +175,7 @@ export default function SalesPage() {
         label,
         itemCount: totals.itemCount,
         total: totals.grandTotal,
-        userId: await getDefaultSellerId(),
+        userId: user.id,
       });
       clear();
       setNotice({ tone: "ok", text: "Bill put on hold" });
@@ -191,7 +197,7 @@ export default function SalesPage() {
           label: defaultHoldLabel(),
           itemCount: totals.itemCount,
           total: totals.grandTotal,
-          userId: await getDefaultSellerId(),
+          userId: user.id,
         });
       }
       const held = await takeHeldBill(id);
@@ -246,6 +252,14 @@ export default function SalesPage() {
   return (
     <div className="-m-5 grid h-[calc(100%+2.5rem)] grid-cols-[minmax(0,1fr)_25rem] gap-3 p-3">
       <section aria-label="Products" className="flex min-h-0 flex-col gap-3">
+        {noShift && (
+          <div role="alert" className="flex shrink-0 items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-amber-900">
+            <span className="flex-1">No shift is open. Open one before taking payment.</span>
+            <Button asChild className="h-10 px-4 text-base">
+              <Link to="/shift">Open shift</Link>
+            </Button>
+          </div>
+        )}
         <div className="relative shrink-0">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-muted-foreground" />
           <Input

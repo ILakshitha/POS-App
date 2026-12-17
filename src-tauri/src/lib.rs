@@ -1,8 +1,10 @@
+mod auth;
 mod db;
 mod money;
 mod printer;
 mod receipt;
 mod sales;
+mod shift;
 mod stock;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -16,6 +18,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str, &str)] = &[
     (1, "schema", include_str!("../migrations/001_schema.sql")),
     (2, "sales", include_str!("../migrations/002_sales.sql")),
     (3, "printing", include_str!("../migrations/003_printing.sql")),
+    (4, "shifts", include_str!("../migrations/004_shifts.sql")),
 ];
 
 fn migrations() -> Vec<Migration> {
@@ -44,6 +47,14 @@ pub(crate) async fn test_db() -> sqlx::Pool<sqlx::Sqlite> {
     pool
 }
 
+/// `test_db` with shift 1 open for user 1 (the placeholder owner), so sales can be saved.
+#[cfg(test)]
+pub(crate) async fn test_db_with_shift() -> sqlx::Pool<sqlx::Sqlite> {
+    let pool = test_db().await;
+    sqlx::query("INSERT INTO shifts (id, user_id) VALUES (1, 1)").execute(&pool).await.unwrap();
+    pool
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -53,14 +64,29 @@ pub fn run() {
                 .add_migrations(DB_URL, migrations())
                 .build(),
         )
+        .manage(auth::Session::default())
+        .manage(printer::DrawerGuard::default())
         .invoke_handler(tauri::generate_handler![
+            auth::auth_status,
+            auth::setup_admin,
+            auth::login_users,
+            auth::login,
+            auth::logout,
+            auth::list_users,
+            auth::save_user,
+            shift::current_shift,
+            shift::open_shift,
+            shift::close_shift,
+            shift::shift_summary,
             stock::create_product,
+            stock::update_product,
             stock::adjust_stock,
             stock::import_products,
             sales::complete_sale,
             printer::print_receipt,
             printer::print_test_page,
             printer::open_cash_drawer,
+            printer::print_z_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

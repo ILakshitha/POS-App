@@ -114,14 +114,20 @@ export async function createProduct(product: NewProductInput): Promise<number> {
  * Products are never deleted; inactive ones are hidden from lists and sales.
  */
 export async function updateProduct(id: number, p: ProductInput, active: boolean): Promise<void> {
-  const db = await getDb();
-  await db.execute(
-    `UPDATE products
-     SET barcode = $1, name = $2, category_id = $3, cost_price = $4, sell_price = $5,
-         low_stock_at = $6, is_active = $7, updated_at = datetime('now', 'localtime')
-     WHERE id = $8`,
-    [p.barcode, p.name, p.categoryId, p.costPrice, p.sellPrice, p.lowStockAt, active ? 1 : 0, id],
-  );
+  await getDb();
+  // Admin only: the Rust command checks the logged-in user's role.
+  await invoke("update_product", {
+    product: {
+      id,
+      barcode: p.barcode,
+      name: p.name,
+      categoryId: p.categoryId,
+      costPrice: p.costPrice,
+      sellPrice: p.sellPrice,
+      lowStockAt: p.lowStockAt,
+      isActive: active,
+    },
+  });
 }
 
 /** Saved in one transaction with its stock movement (Rust: `adjust_stock`). Returns the new stock. */

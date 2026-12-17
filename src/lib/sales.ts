@@ -7,9 +7,8 @@ import type { Cart, Payment } from "./cart";
 
 export type SaleResult = { saleId: number; invoiceNo: string; grandTotal: number; change: number };
 
+/** Saves the sale for the logged-in user in the open shift (both taken from the Rust session). */
 export async function completeSale(args: {
-  userId: number;
-  shiftId: number | null;
   cart: Cart;
   payments: Payment[];
   expectedTotal: number;
@@ -17,8 +16,6 @@ export async function completeSale(args: {
   await getDb();
   return invoke<SaleResult>("complete_sale", {
     sale: {
-      userId: args.userId,
-      shiftId: args.shiftId,
       lines: args.cart.lines.map((l) => ({
         productId: l.productId,
         qty: l.qty,
@@ -30,17 +27,4 @@ export async function completeSale(args: {
       expectedTotal: args.expectedTotal,
     },
   });
-}
-
-/**
- * The user sales are recorded against until PIN login exists (Phase 4):
- * the first active admin, which is the "Owner" placeholder from migration 002.
- */
-export async function getDefaultSellerId(): Promise<number> {
-  const db = await getDb();
-  const rows = await db.select<{ id: number }[]>(
-    "SELECT id FROM users WHERE role = 'admin' AND is_active = 1 ORDER BY id LIMIT 1",
-  );
-  if (!rows[0]) throw new Error("No active admin user exists.");
-  return rows[0].id;
 }

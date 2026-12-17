@@ -2,6 +2,7 @@
 //! returns the bytes to send to the printer, so it can be tested without one.
 
 use crate::money::{format_amount, format_money};
+use crate::shift::ShiftSummary;
 
 // ESC/POS commands.
 const INIT: &[u8] = &[0x1B, 0x40]; // ESC @
@@ -278,6 +279,91 @@ pub fn render_test_page(shop: &Shop, columns: usize, target: &str) -> Vec<u8> {
     o.bytes
 }
 
+/// The end-of-shift Z-report: sales, payments and the cash count.
+pub fn render_z_report(shop: &Shop, z: &ShiftSummary, columns: usize, reprint: bool) -> Vec<u8> {
+    let mut o = Out { bytes: Vec::with_capacity(1024), width: columns };
+    let date = |t: &str| t.get(..16).unwrap_or(t).to_string();
+    o.raw(INIT);
+    o.raw(CODE_PAGE_437);
+    o.raw(ALIGN_CENTER);
+    o.raw(BOLD_ON);
+    o.raw(DOUBLE_SIZE);
+    o.line("Z-REPORT");
+    o.raw(NORMAL_SIZE);
+    o.raw(BOLD_OFF);
+    if reprint {
+        o.line("(reprint)");
+    }
+    for l in wrap(&shop.name, columns) {
+        o.line(&l);
+    }
+    o.raw(ALIGN_LEFT);
+    o.rule();
+    o.pair("Shift", &format!("#{}", z.shift_id));
+    o.pair("Opened", &date(&z.opened_at));
+    o.pair("Opened by", &z.opened_by);
+    if let Some(closed_at) = &z.closed_at {
+        o.pair("Closed", &date(closed_at));
+    }
+    if let Some(closed_by) = &z.closed_by {
+        o.pair("Closed by", closed_by);
+    }
+    o.rule();
+
+    o.raw(BOLD_ON);
+    o.line("SALES");
+    o.raw(BOLD_OFF);
+    o.pair("Sales", &z.sale_count.to_string());
+    o.pair("Subtotal", &format_amount(z.subtotal));
+    if z.bill_discounts > 0 {
+        o.pair("Bill discounts", &format!("-{}", format_amount(z.bill_discounts)));
+    }
+    if z.tax > 0 {
+        o.pair("Tax", &format_amount(z.tax));
+    }
+    o.raw(BOLD_ON);
+    o.pair("Total sales", &format_money(z.total_sales, &shop.currency));
+    o.raw(BOLD_OFF);
+    if z.void_count > 0 {
+        o.pair("Voided sales", &z.void_count.to_string());
+    }
+    o.rule();
+
+    o.raw(BOLD_ON);
+    o.line("PAYMENTS");
+    o.raw(BOLD_OFF);
+    o.pair("Cash", &format_amount(z.cash_sales));
+    o.pair("Card", &format_amount(z.card_sales));
+    o.rule();
+
+    o.raw(BOLD_ON);
+    o.line("CASH DRAWER");
+    o.raw(BOLD_OFF);
+    o.pair("Opening cash", &format_amount(z.opening_cash));
+    o.pair("Cash sales", &format_amount(z.cash_sales));
+    o.pair("Expected", &format_amount(z.expected_cash));
+    if let (Some(counted), Some(diff)) = (z.counted_cash, z.difference()) {
+        o.pair("Counted", &format_amount(counted));
+        o.raw(BOLD_ON);
+        let label = match diff.signum() {
+            1 => "Over",
+            -1 => "Short",
+            _ => "Difference",
+        };
+        o.pair(label, &format_amount(diff.abs()));
+        o.raw(BOLD_OFF);
+    }
+    if let Some(note) = z.note.as_deref().filter(|n| !n.trim().is_empty()) {
+        o.rule();
+        for l in wrap(&format!("Note: {note}"), columns) {
+            o.line(&l);
+        }
+    }
+    o.raw(b"\n\n\n");
+    o.raw(FEED_AND_CUT);
+    o.bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +486,51 @@ mod tests {
         assert!(t.contains("TEST PRINT") && t.contains("/dev/usb/lp0") && t.contains("Rs 1,250.50"));
         assert!(t.lines().all(|l| l.len() <= 32));
         assert!(bytes.ends_with(FEED_AND_CUT));
+    }
+
+    fn z_summary() -> ShiftSummary {
+        ShiftSummary {
+            shift_id: 7,
+            opened_by: "Kamal".into(),
+            opened_at: "2026-12-18 08:00:12".into(),
+            closed_by: Some("Anne Perera".into()),
+            closed_at: Some("2026-12-18 20:05:40".into()),
+            opening_cash: 500000,
+            sale_count: 42,
+            void_count: 1,
+            subtotal: 1250000,
+            bill_discounts: 5000,
+            tax: 0,
+            total_sales: 1245000,
+            cash_sales: 845000,
+            card_sales: 400000,
+            expected_cash: 1345000,
+            counted_cash: Some(1344000),
+            note: Some("One Rs 1,000 note missing".into()),
+        }
+    }
+
+    #[test]
+    fn z_report_shows_expected_vs_counted() {
+        for columns in [48, 32] {
+            let bytes = render_z_report(&shop(), &z_summary(), columns, false);
+            let t = text(&bytes);
+            assert!(t.lines().all(|l| l.len() <= columns), "fits {columns}");
+            for want in ["Z-REPORT", "#7", "2026-12-18 08:00", "Anne Perera", "Voided sales", "Rs 12,450.00"] {
+                assert!(t.contains(want), "{want} on {columns}");
+            }
+            assert!(t.contains(&two_columns("Expected", "13,450.00", columns)));
+            assert!(t.contains(&two_columns("Counted", "13,440.00", columns)));
+            assert!(t.contains(&two_columns("Short", "10.00", columns)));
+            assert!(!t.contains("(reprint)"));
+            assert!(bytes.ends_with(FEED_AND_CUT));
+        }
+
+        let mut over = z_summary();
+        over.counted_cash = Some(1346000);
+        assert!(text(&render_z_report(&shop(), &over, 48, true)).contains(&two_columns("Over", "10.00", 48)));
+        over.counted_cash = Some(1345000);
+        let t = text(&render_z_report(&shop(), &over, 48, true));
+        assert!(t.contains(&two_columns("Difference", "0.00", 48)) && t.contains("(reprint)"));
     }
 }

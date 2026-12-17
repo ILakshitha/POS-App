@@ -24,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite"] }
+argon2 = { version = "0.5", features = ["std"] }
 
 
 # Raw printing to a receipt printer through the Windows spooler (printer.rs).
@@ -38,3 +39,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# argon2 is very slow unoptimised; hashing a PIN in a debug build would take seconds.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

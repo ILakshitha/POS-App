@@ -12,7 +12,9 @@ use sqlx::{Pool, Sqlite};
 use tauri::State;
 use tauri_plugin_sql::DbInstances;
 
+use crate::auth::Session;
 use crate::db::{db_error, pool};
+use crate::shift::{closed_summary_for, open_shift_id};
 use crate::receipt::{self, Receipt, ReceiptItem, ReceiptPayment, Shop};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,10 +225,37 @@ async fn send_blocking(target: Target, bytes: Vec<u8>) -> Result<(), String> {
 
 // ---------- Commands ----------
 
+/// The newest sale whose receipt has opened the drawer. Registered with `.manage()`.
+/// Printing a sale's receipt opens the drawer once at most, so printing it again
+/// cannot be used to open the drawer without a sale.
+#[derive(Default)]
+pub struct DrawerGuard(std::sync::Mutex<i64>);
+
+impl DrawerGuard {
+    /// True, and remembered, if `sale_id` is newer than any sale that has opened the drawer.
+    fn claim(&self, sale_id: i64) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if sale_id > *last {
+            *last = sale_id;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Prints a sale's receipt. `reprint` adds a REPRINT banner and never opens the drawer.
-/// Otherwise the drawer opens if the sale had a cash payment and the setting allows it.
+/// Otherwise the drawer opens if the sale was paid partly in cash, belongs to the
+/// open shift, has not opened the drawer before, and the setting allows it.
 #[tauri::command]
-pub async fn print_receipt(db: State<'_, DbInstances>, sale_id: i64, reprint: bool) -> Result<(), String> {
+pub async fn print_receipt(
+    db: State<'_, DbInstances>,
+    session: State<'_, Session>,
+    guard: State<'_, DrawerGuard>,
+    sale_id: i64,
+    reprint: bool,
+) -> Result<(), String> {
+    session.require_user()?;
     let pool = pool(&db).await?;
     let settings = load_settings(&pool).await?;
     let target = settings.target?;
@@ -234,8 +263,36 @@ pub async fn print_receipt(db: State<'_, DbInstances>, sale_id: i64, reprint: bo
     if reprint && receipt.banner.is_none() {
         receipt.banner = Some("REPRINT".into());
     }
-    let kick = !reprint && paid_cash && settings.drawer_on_cash;
+    let mut kick = !reprint && paid_cash && settings.drawer_on_cash && receipt.banner.is_none();
+    if kick {
+        let mut conn = pool.acquire().await.map_err(db_error)?;
+        let sale_shift: Option<i64> = sqlx::query_scalar("SELECT shift_id FROM sales WHERE id = ?")
+            .bind(sale_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db_error)?;
+        kick = sale_shift.is_some() && sale_shift == open_shift_id(&mut conn).await? && guard.claim(sale_id);
+    }
     send_blocking(target, receipt_job(&receipt, settings.columns, kick)).await
+}
+
+/// Prints the Z-report of a closed shift.
+#[tauri::command]
+pub async fn print_z_report(
+    db: State<'_, DbInstances>,
+    session: State<'_, Session>,
+    shift_id: i64,
+    reprint: bool,
+) -> Result<(), String> {
+    let user = session.require_user()?;
+    let pool = pool(&db).await?;
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    let summary = closed_summary_for(&mut conn, &user, shift_id).await?;
+    drop(conn);
+    let settings = load_settings(&pool).await?;
+    let target = settings.target?;
+    let bytes = receipt::render_z_report(&settings.shop, &summary, settings.columns, reprint);
+    send_blocking(target, bytes).await
 }
 
 /// The receipt bytes, with the drawer kick after the paper cut when `kick` is set.
@@ -248,15 +305,18 @@ fn receipt_job(receipt: &receipt::Receipt, columns: usize, kick: bool) -> Vec<u8
 }
 
 #[tauri::command]
-pub async fn print_test_page(db: State<'_, DbInstances>) -> Result<(), String> {
+pub async fn print_test_page(db: State<'_, DbInstances>, session: State<'_, Session>) -> Result<(), String> {
+    session.require_admin()?;
     let settings = load_settings(&pool(&db).await?).await?;
     let target = settings.target?;
     let bytes = receipt::render_test_page(&settings.shop, settings.columns, &target.describe());
     send_blocking(target, bytes).await
 }
 
+/// Opens the drawer with no sale: admin only.
 #[tauri::command]
-pub async fn open_cash_drawer(db: State<'_, DbInstances>) -> Result<(), String> {
+pub async fn open_cash_drawer(db: State<'_, DbInstances>, session: State<'_, Session>) -> Result<(), String> {
+    session.require_admin()?;
     let settings = load_settings(&pool(&db).await?).await?;
     send_blocking(settings.target?, receipt::DRAWER_KICK.to_vec()).await
 }
@@ -265,12 +325,21 @@ pub async fn open_cash_drawer(db: State<'_, DbInstances>) -> Result<(), String> 
 mod tests {
     use super::*;
     use crate::sales::{PaymentInput, SaleInput, SaleLineInput, save_sale};
-    use crate::test_db;
+    use crate::test_db_with_shift;
     use std::io::Read;
     use std::net::TcpListener;
 
     fn run<F: std::future::Future>(f: F) -> F::Output {
         tauri::async_runtime::block_on(f)
+    }
+
+    #[test]
+    fn drawer_opens_once_per_new_sale() {
+        let guard = DrawerGuard::default();
+        assert!(guard.claim(5));
+        assert!(!guard.claim(5));
+        assert!(!guard.claim(3));
+        assert!(guard.claim(6));
     }
 
     #[test]
@@ -320,7 +389,7 @@ mod tests {
     #[test]
     fn loads_a_saved_sale_as_a_receipt() {
         run(async {
-            let db = test_db().await;
+            let db = test_db_with_shift().await;
             sqlx::query("UPDATE settings SET value = 'Lanka Mini Mart' WHERE key = 'shop_name'").execute(&db).await.unwrap();
             let id = sqlx::query("INSERT INTO products (name, sell_price, stock_qty) VALUES ('Soap', 12000, 5)")
                 .execute(&db)
@@ -331,7 +400,7 @@ mod tests {
                 &db,
                 SaleInput {
                     user_id: 1,
-                    shift_id: None,
+                    shift_id: 1,
                     lines: vec![SaleLineInput { product_id: id, qty: 2, unit_price: 12000, line_discount: 0 }],
                     bill_discount: 0,
                     payments: vec![PaymentInput { method: "cash".into(), amount: 25000, reference: None }],

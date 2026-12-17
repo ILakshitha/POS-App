@@ -14,35 +14,41 @@ import { useCategories, useCurrency, useProducts } from "@/hooks/useCatalog";
 import type { CategoryFilter, Product } from "@/lib/catalog";
 import { formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
+import { can } from "@/lib/auth";
+import { useCurrentUser } from "@/stores/authStore";
 
 type Tab = "products" | "categories";
 
 export default function ProductsPage() {
   const [tab, setTab] = useState<Tab>("products");
+  // Cashiers can look products up and adjust stock, but not change products, prices or categories.
+  const admin = can(useCurrentUser(), "editProducts");
 
   return (
     <div className="space-y-5">
       <div className="flex items-center gap-4">
         <h1 className="text-2xl font-semibold">Products</h1>
-        <div role="tablist" className="flex rounded-lg border p-1">
-          {(["products", "categories"] as const).map((t) => (
-            <button
-              key={t}
-              role="tab"
-              aria-selected={tab === t}
-              onClick={() => setTab(t)}
-              className={cn(
-                "h-10 rounded-md px-4 text-base font-medium capitalize",
-                tab === t ? "bg-primary text-primary-foreground" : "active:bg-muted",
-              )}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
+        {admin && (
+          <div role="tablist" className="flex rounded-lg border p-1">
+            {(["products", "categories"] as const).map((t) => (
+              <button
+                key={t}
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => setTab(t)}
+                className={cn(
+                  "h-10 rounded-md px-4 text-base font-medium capitalize",
+                  tab === t ? "bg-primary text-primary-foreground" : "active:bg-muted",
+                )}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {tab === "products" ? <ProductList /> : <CategoriesPanel />}
+      {tab === "products" || !admin ? <ProductList admin={admin} /> : <CategoriesPanel />}
     </div>
   );
 }
@@ -51,7 +57,7 @@ function parseCategoryFilter(value: string): CategoryFilter {
   return value === "all" || value === "none" ? value : Number(value);
 }
 
-function ProductList() {
+function ProductList({ admin }: { admin: boolean }) {
   const currency = useCurrency();
   const { data: categories = [] } = useCategories();
   const [search, setSearch] = useState("");
@@ -66,7 +72,10 @@ function ProductList() {
 
   /** A scanned barcode ends with Enter: open the product if it is the only match. */
   function searchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter" && products.length === 1) setEditing(products[0]);
+    if (e.key === "Enter" && products.length === 1) {
+      if (admin) setEditing(products[0]);
+      else setAdjusting(products[0]);
+    }
   }
 
   return (
@@ -106,12 +115,16 @@ function ProductList() {
           Show inactive
         </label>
 
-        <Button variant="outline" className="h-11 px-4 text-base" onClick={() => setImporting(true)}>
-          <FileUp /> Import CSV
-        </Button>
-        <Button className="h-11 px-4 text-base" onClick={() => setEditing(null)}>
-          <Plus /> Add product
-        </Button>
+        {admin && (
+          <>
+            <Button variant="outline" className="h-11 px-4 text-base" onClick={() => setImporting(true)}>
+              <FileUp /> Import CSV
+            </Button>
+            <Button className="h-11 px-4 text-base" onClick={() => setEditing(null)}>
+              <Plus /> Add product
+            </Button>
+          </>
+        )}
       </div>
 
       {error && <ErrorBox>Could not load products: {String(error)}</ErrorBox>}
@@ -166,9 +179,11 @@ function ProductList() {
                         <Button variant="outline" className="h-10 px-3 text-sm" onClick={() => setAdjusting(p)}>
                           <Boxes /> Adjust stock
                         </Button>
-                        <Button variant="outline" size="icon-lg" className="size-10" aria-label={`Edit ${p.name}`} onClick={() => setEditing(p)}>
-                          <Pencil />
-                        </Button>
+                        {admin && (
+                          <Button variant="outline" size="icon-lg" className="size-10" aria-label={`Edit ${p.name}`} onClick={() => setEditing(p)}>
+                            <Pencil />
+                          </Button>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -183,11 +198,11 @@ function ProductList() {
       )}
 
       <ProductFormDialog
-        open={editing !== undefined}
+        open={admin && editing !== undefined}
         product={editing ?? null}
         onOpenChange={(open) => !open && setEditing(undefined)}
       />
-      <ImportProductsDialog open={importing} onOpenChange={setImporting} />
+      <ImportProductsDialog open={admin && importing} onOpenChange={setImporting} />
       <StockAdjustDialog product={adjusting} onOpenChange={(open) => !open && setAdjusting(null)} />
     </div>
   );

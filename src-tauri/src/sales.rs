@@ -11,7 +11,9 @@ use sqlx::{Pool, Sqlite, SqliteConnection};
 use tauri::State;
 use tauri_plugin_sql::DbInstances;
 
+use crate::auth::Session;
 use crate::db::{db_error, pool};
+use crate::shift::open_shift_id;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,8 +37,12 @@ pub struct PaymentInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleInput {
+    /// Set by `complete_sale` from the logged-in user; anything the UI sends is ignored.
+    #[serde(skip)]
     pub user_id: i64,
-    pub shift_id: Option<i64>,
+    /// Set by `complete_sale` to the open shift.
+    #[serde(skip)]
+    pub shift_id: i64,
     pub lines: Vec<SaleLineInput>,
     pub bill_discount: i64,
     pub payments: Vec<PaymentInput>,
@@ -117,10 +123,23 @@ pub(crate) fn next_invoice_no(date_yyyymmdd: &str, last: Option<&str>) -> String
 
 // ---------- Saving ----------
 
+/// Saves a sale for the logged-in user in the open shift.
 #[tauri::command]
-pub async fn complete_sale(db: State<'_, DbInstances>, sale: SaleInput) -> Result<SaleResult, String> {
-    save_sale(&pool(&db).await?, sale).await
+pub async fn complete_sale(
+    db: State<'_, DbInstances>,
+    session: State<'_, Session>,
+    mut sale: SaleInput,
+) -> Result<SaleResult, String> {
+    let user = session.require_user()?;
+    let pool = pool(&db).await?;
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    sale.user_id = user.id;
+    sale.shift_id = open_shift_id(&mut conn).await?.ok_or(NO_SHIFT)?;
+    drop(conn);
+    save_sale(&pool, sale).await
 }
+
+const NO_SHIFT: &str = "No shift is open. Open a shift before selling.";
 
 pub(crate) async fn save_sale(pool: &Pool<Sqlite>, sale: SaleInput) -> Result<SaleResult, String> {
     if sale.lines.is_empty() {
@@ -152,6 +171,10 @@ async fn save_in(conn: &mut SqliteConnection, sale: &SaleInput) -> Result<SaleRe
         .map_err(db_error)?;
     if user_active != Some(1) {
         return Err("The signed-in user cannot make sales.".into());
+    }
+    // The shift may have been closed since the bill was started.
+    if open_shift_id(&mut *conn).await? != Some(sale.shift_id) {
+        return Err(NO_SHIFT.into());
     }
 
     // Check every line against the product as it is now.
@@ -294,7 +317,7 @@ async fn save_in(conn: &mut SqliteConnection, sale: &SaleInput) -> Result<SaleRe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_db;
+    use crate::test_db_with_shift;
 
     fn run<F: std::future::Future>(f: F) -> F::Output {
         tauri::async_runtime::block_on(f)
@@ -361,7 +384,7 @@ mod tests {
 
     fn sale(lines: Vec<SaleLineInput>, bill_discount: i64, payments: Vec<PaymentInput>, expected_total: i64) -> SaleInput {
         // User 1 is the placeholder owner from migration 002.
-        SaleInput { user_id: 1, shift_id: None, lines, bill_discount, payments, expected_total }
+        SaleInput { user_id: 1, shift_id: 1, lines, bill_discount, payments, expected_total }
     }
 
     async fn count(db: &Pool<Sqlite>, table: &str) -> i64 {
@@ -376,7 +399,7 @@ mod tests {
     #[test]
     fn a_sale_saves_everything_together() {
         run(async {
-            let db = test_db().await;
+            let db = test_db_with_shift().await;
             let soap = add_product(&db, "Soap", 12000, 10).await;
             let milk = add_product(&db, "Milk", 125050, 3).await;
 
@@ -434,7 +457,7 @@ mod tests {
     #[test]
     fn invoice_numbers_count_up_within_a_day() {
         run(async {
-            let db = test_db().await;
+            let db = test_db_with_shift().await;
             let soap = add_product(&db, "Soap", 100, 100).await;
             let mut numbers = Vec::new();
             for _ in 0..3 {
@@ -448,7 +471,7 @@ mod tests {
     #[test]
     fn stock_may_go_negative_on_a_sale() {
         run(async {
-            let db = test_db().await;
+            let db = test_db_with_shift().await;
             let soap = add_product(&db, "Soap", 100, 1).await;
             save_sale(&db, sale(vec![line(soap, 100, 3, 0)], 0, vec![cash(300)], 300)).await.unwrap();
             assert_eq!(stock(&db, soap).await, -2);
@@ -458,7 +481,7 @@ mod tests {
     #[test]
     fn tax_from_settings_is_checked() {
         run(async {
-            let db = test_db().await;
+            let db = test_db_with_shift().await;
             sqlx::query("UPDATE settings SET value = '1800' WHERE key = 'tax_rate_bp'").execute(&db).await.unwrap();
             let soap = add_product(&db, "Soap", 10000, 5).await;
             // Without tax the page would show 10000; with 18% it is 11800.
@@ -479,7 +502,7 @@ mod tests {
     #[test]
     fn refused_sales_save_nothing() {
         run(async {
-            let db = test_db().await;
+            let db = test_db_with_shift().await;
             let soap = add_product(&db, "Soap", 12000, 10).await;
             let gone = add_product(&db, "Old", 500, 10).await;
             sqlx::query("UPDATE products SET is_active = 0 WHERE id = ?").bind(gone).execute(&db).await.unwrap();
@@ -502,6 +525,12 @@ mod tests {
             let mut bad_user = sale(vec![line(soap, 12000, 1, 0)], 0, vec![cash(12000)], 12000);
             bad_user.user_id = 42;
             assert!(save_sale(&db, bad_user).await.is_err());
+            let mut wrong_shift = sale(vec![line(soap, 12000, 1, 0)], 0, vec![cash(12000)], 12000);
+            wrong_shift.shift_id = 2;
+            assert!(save_sale(&db, wrong_shift).await.is_err());
+            sqlx::query("UPDATE shifts SET closed_at = datetime('now') WHERE id = 1").execute(&db).await.unwrap();
+            let after_close = sale(vec![line(soap, 12000, 1, 0)], 0, vec![cash(12000)], 12000);
+            assert_eq!(save_sale(&db, after_close).await.unwrap_err(), NO_SHIFT);
 
             assert_nothing_saved(&db, soap, 10).await;
         });
@@ -510,7 +539,7 @@ mod tests {
     #[test]
     fn a_failure_part_way_rolls_back() {
         run(async {
-            let db = test_db().await;
+            let db = test_db_with_shift().await;
             let soap = add_product(&db, "Soap", 100, 10).await;
             // Make the last step (payments) fail, after the sale, items and stock were written.
             sqlx::raw_sql(
@@ -528,7 +557,7 @@ mod tests {
     #[test]
     fn a_fifty_item_sale() {
         run(async {
-            let db = test_db().await;
+            let db = test_db_with_shift().await;
             let mut lines = Vec::new();
             let mut total = 0;
             for i in 1..=50 {

@@ -106,10 +106,10 @@ Each phase ends with something that runs. Work through the phases in order and t
 
 ### Phase 4: Users and shifts (week 7)
 
-- [ ] PIN login screen, with PINs hashed in Rust (argon2)
-- [ ] Role checks: cashiers cannot edit prices, void sales or see cost and profit
-- [ ] Open shift with an opening cash amount
-- [ ] Close shift: expected vs counted cash, with a printed Z-report
+- [x] PIN login screen, with PINs hashed in Rust (argon2)
+- [x] Role checks: cashiers cannot edit prices, void sales or see cost and profit
+- [x] Open shift with an opening cash amount
+- [x] Close shift: expected vs counted cash, with a printed Z-report
 
 **Done when:** every sale is linked to a user and a shift.
 

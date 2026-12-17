@@ -2,21 +2,26 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router";
 import {
   BarChart3,
-  LogIn,
+  Clock,
+  LogOut,
   Package,
   Settings,
   ShoppingCart,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getDb } from "@/lib/db";
+import { can, logout, type Permission } from "@/lib/auth";
+import { useAuthStore, useCurrentUser } from "@/stores/authStore";
 
-const NAV: { to: string; label: string; icon: LucideIcon }[] = [
+const NAV: { to: string; label: string; icon: LucideIcon; permission?: Permission }[] = [
   { to: "/sales", label: "Sales", icon: ShoppingCart },
   { to: "/products", label: "Products", icon: Package },
+  { to: "/shift", label: "Shift", icon: Clock },
   { to: "/reports", label: "Reports", icon: BarChart3 },
-  { to: "/settings", label: "Settings", icon: Settings },
-  { to: "/login", label: "Login", icon: LogIn },
+  { to: "/users", label: "Users", icon: Users, permission: "manageUsers" },
+  { to: "/settings", label: "Settings", icon: Settings, permission: "settings" },
 ];
 
 type DbState = { status: "loading" } | { status: "ready" } | { status: "error"; message: string };
@@ -33,13 +38,20 @@ function useDbStatus(): DbState {
 
 export default function AppLayout() {
   const db = useDbStatus();
+  const user = useCurrentUser();
+  const setUser = useAuthStore((s) => s.setUser);
+
+  async function signOut() {
+    await logout();
+    setUser(null);
+  }
 
   return (
     <div className="flex h-screen bg-background text-foreground">
       <aside className="flex w-24 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
         <div className="py-4 text-center text-lg font-bold">POS</div>
         <nav className="flex flex-1 flex-col gap-1 px-2">
-          {NAV.map(({ to, label, icon: Icon }) => (
+          {NAV.filter((n) => !n.permission || can(user, n.permission)).map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
@@ -57,7 +69,21 @@ export default function AppLayout() {
             </NavLink>
           ))}
         </nav>
-        <div className="px-2 py-3 text-center text-xs text-muted-foreground">
+        <div className="px-2 pb-1 text-center">
+          <p className="truncate text-xs font-medium" title={user.name}>
+            {user.name}
+          </p>
+          <p className="text-[11px] text-muted-foreground capitalize">{user.role}</p>
+          <button
+            type="button"
+            onClick={signOut}
+            className="mt-1 flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-xs font-medium active:bg-sidebar-accent hover:bg-sidebar-accent"
+          >
+            <LogOut className="size-5" />
+            Log out
+          </button>
+        </div>
+        <div className="px-2 pb-3 text-center text-xs text-muted-foreground">
           DB{" "}
           {db.status === "loading" && "opening…"}
           {db.status === "ready" && <span className="text-green-700">ready</span>}
