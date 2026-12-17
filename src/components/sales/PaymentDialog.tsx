@@ -5,11 +5,11 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { NumPad } from "@/components/NumPad";
 import { ErrorBox, touchInput } from "@/components/FormField";
-import { quickCashAmounts, summarisePayments, type Payment } from "@/lib/cart";
+import { buildPayments, quickCashAmounts, summarisePayments, type Payment, type PaymentMode } from "@/lib/cart";
 import { formatAmount, formatMoney, parseMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
 
-type Mode = "cash" | "card" | "split";
+type Mode = PaymentMode;
 type Field = "cash" | "card";
 
 const MODES: { mode: Mode; label: string; icon: typeof Banknote }[] = [
@@ -17,19 +17,6 @@ const MODES: { mode: Mode; label: string; icon: typeof Banknote }[] = [
   { mode: "card", label: "Card", icon: CreditCard },
   { mode: "split", label: "Split", icon: Split },
 ];
-
-/** Builds the payment list for a mode. Empty or invalid amounts count as 0 and are left out. */
-function buildPayments(mode: Mode, total: number, cashText: string, cardText: string, cardRef: string): Payment[] {
-  const cash = Math.max(parseMoney(cashText) ?? 0, 0);
-  const ref = cardRef.trim() || undefined;
-  if (mode === "card") return [{ method: "card", amount: total, reference: ref }];
-  if (mode === "cash") return cash > 0 ? [{ method: "cash", amount: cash }] : [];
-  const card = Math.max(parseMoney(cardText) ?? 0, 0);
-  const payments: Payment[] = [];
-  if (card > 0) payments.push({ method: "card", amount: card, reference: ref });
-  if (cash > 0) payments.push({ method: "cash", amount: cash });
-  return payments;
-}
 
 export function PaymentDialog({
   open,
@@ -64,7 +51,7 @@ export function PaymentDialog({
   }, [open]);
 
   const money = (c: number) => formatMoney(c, currency);
-  const payments = buildPayments(mode, total, cashText, cardText, cardRef);
+  const payments = buildPayments(mode, total, { cash: cashText, card: cardText, reference: cardRef });
   const summary = summarisePayments(total, payments);
   const cardAmount = mode === "split" ? Math.max(parseMoney(cardText) ?? 0, 0) : 0;
   const cashDue = Math.max(total - cardAmount, 0);

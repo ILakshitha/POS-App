@@ -3,6 +3,7 @@ import {
   EMPTY_CART,
   MAX_LINE_QTY,
   addItem,
+  buildPayments,
   cartTotals,
   changeDue,
   changeQty,
@@ -322,5 +323,34 @@ describe("parseCartJson", () => {
     '{"lines":[{"productId":1,"name":"x","barcode":null,"unitPrice":1.5,"qty":1,"lineDiscount":0,"stockQty":1}],"billDiscount":0}',
   ])("rejects %j", (json) => {
     expect(parseCartJson(json)).toBeNull();
+  });
+});
+
+describe("buildPayments", () => {
+  const typed = { cash: "", card: "", reference: "" };
+
+  it("pays the whole bill by card", () => {
+    expect(buildPayments("card", 8750, { ...typed, cash: "100", reference: " 77 " })).toEqual([
+      { method: "card", amount: 8750, reference: "77" },
+    ]);
+  });
+
+  it("reads the cash received", () => {
+    expect(buildPayments("cash", 8750, { ...typed, cash: "1,000" })).toEqual([{ method: "cash", amount: 100000 }]);
+  });
+
+  it("leaves out empty and invalid amounts", () => {
+    expect(buildPayments("cash", 8750, { ...typed, cash: "abc" })).toEqual([]);
+    expect(buildPayments("split", 8750, { ...typed, card: "-5", cash: "" })).toEqual([]);
+  });
+
+  it("splits card then cash, ignoring card fields outside split", () => {
+    expect(buildPayments("split", 10000, { cash: "50", card: "60", reference: "" })).toEqual([
+      { method: "card", amount: 6000, reference: undefined },
+      { method: "cash", amount: 5000 },
+    ]);
+    expect(buildPayments("cash", 10000, { cash: "100", card: "60", reference: "" })).toEqual([
+      { method: "cash", amount: 10000 },
+    ]);
   });
 });

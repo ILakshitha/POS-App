@@ -195,6 +195,28 @@ export function summarisePayments(grandTotal: number, payments: Payment[]): Paym
   return { paid, remaining, change: error ? 0 : change, canComplete: error === null && remaining === 0, error };
 }
 
+export type PaymentMode = "cash" | "card" | "split";
+
+/**
+ * Turns what was typed in the payment dialog into payments. Card pays the whole
+ * bill; split is card + cash. Empty or invalid amounts count as nothing.
+ */
+export function buildPayments(
+  mode: PaymentMode,
+  total: number,
+  typed: { cash: string; card: string; reference: string },
+): Payment[] {
+  const amount = (text: string) => Math.max(parseMoney(text) ?? 0, 0);
+  const reference = typed.reference.trim() || undefined;
+  if (mode === "card") return [{ method: "card", amount: total, reference }];
+  const payments: Payment[] = [];
+  const card = mode === "split" ? amount(typed.card) : 0;
+  const cash = amount(typed.cash);
+  if (card > 0) payments.push({ method: "card", amount: card, reference });
+  if (cash > 0) payments.push({ method: "cash", amount: cash });
+  return payments;
+}
+
 /** Change for a cash-only bill. */
 export function changeDue(grandTotal: number, cashTendered: number): number {
   return summarisePayments(grandTotal, [{ method: "cash", amount: cashTendered }]).change;
