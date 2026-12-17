@@ -1,0 +1,274 @@
+import { describe, expect, it } from "vitest";
+import {
+  EMPTY_CART,
+  MAX_LINE_QTY,
+  addItem,
+  cartTotals,
+  changeDue,
+  changeQty,
+  parseDiscount,
+  percentOf,
+  quickCashAmounts,
+  removeLine,
+  setBillDiscount,
+  setLineDiscount,
+  summarisePayments,
+  type Cart,
+  type CartProduct,
+} from "./cart";
+
+const soap: CartProduct = { id: 1, name: "Soap", barcode: "111", sell_price: 12000, stock_qty: 10 };
+const milk: CartProduct = { id: 2, name: "Milk", barcode: null, sell_price: 125050, stock_qty: 3 };
+
+const cartOf = (...items: [CartProduct, number][]) =>
+  items.reduce<Cart>((cart, [p, qty]) => addItem(cart, p, qty), EMPTY_CART);
+
+describe("addItem", () => {
+  it("adds a new line with a price snapshot", () => {
+    const cart = addItem(EMPTY_CART, soap);
+    expect(cart.lines).toEqual([
+      { productId: 1, name: "Soap", barcode: "111", unitPrice: 12000, qty: 1, lineDiscount: 0, stockQty: 10 },
+    ]);
+  });
+
+  it("increases the quantity when the product is already in the cart", () => {
+    const cart = addItem(addItem(EMPTY_CART, soap), soap, 2);
+    expect(cart.lines).toHaveLength(1);
+    expect(cart.lines[0].qty).toBe(3);
+  });
+
+  it("keeps the order products were added in", () => {
+    expect(cartOf([soap, 1], [milk, 1], [soap, 1]).lines.map((l) => l.name)).toEqual(["Soap", "Milk"]);
+  });
+
+  it("does not change the cart it was given", () => {
+    const before = addItem(EMPTY_CART, soap);
+    addItem(before, soap);
+    addItem(before, milk);
+    expect(before.lines).toHaveLength(1);
+    expect(before.lines[0].qty).toBe(1);
+    expect(EMPTY_CART.lines).toHaveLength(0);
+  });
+
+  it.each([0, -1, 1.5])("rejects quantity %s", (qty) => {
+    expect(() => addItem(EMPTY_CART, soap, qty)).toThrow(RangeError);
+  });
+
+  it("caps the quantity", () => {
+    expect(addItem(EMPTY_CART, soap, MAX_LINE_QTY + 5).lines[0].qty).toBe(MAX_LINE_QTY);
+  });
+});
+
+describe("changeQty and removeLine", () => {
+  it("sets the quantity", () => {
+    expect(changeQty(cartOf([soap, 1]), 1, 5).lines[0].qty).toBe(5);
+  });
+
+  it("removes the line at 0", () => {
+    expect(changeQty(cartOf([soap, 1], [milk, 1]), 1, 0).lines.map((l) => l.productId)).toEqual([2]);
+  });
+
+  it("reduces a line discount that no longer fits", () => {
+    let cart = setLineDiscount(cartOf([soap, 3]), 1, 30000);
+    cart = changeQty(cart, 1, 2);
+    expect(cart.lines[0].lineDiscount).toBe(24000);
+  });
+
+  it("ignores unknown products", () => {
+    const cart = cartOf([soap, 1]);
+    expect(changeQty(cart, 99, 4)).toEqual(cart);
+    expect(removeLine(cart, 99)).toEqual(cart);
+  });
+
+  it.each([-1, 2.5, NaN])("rejects quantity %s", (qty) => {
+    expect(() => changeQty(cartOf([soap, 1]), 1, qty)).toThrow(RangeError);
+  });
+});
+
+describe("discounts", () => {
+  it("sets a line discount up to the line value", () => {
+    const cart = setLineDiscount(cartOf([soap, 2]), 1, 24000);
+    expect(cart.lines[0].lineDiscount).toBe(24000);
+  });
+
+  it("refuses a line discount over the line value", () => {
+    expect(() => setLineDiscount(cartOf([soap, 2]), 1, 24001)).toThrow(RangeError);
+  });
+
+  it("refuses a negative or fractional discount", () => {
+    expect(() => setLineDiscount(cartOf([soap, 1]), 1, -1)).toThrow(RangeError);
+    expect(() => setBillDiscount(EMPTY_CART, 0.5)).toThrow(RangeError);
+  });
+});
+
+describe("percentOf", () => {
+  it.each([
+    [10000, 1000, 1000], // 10% of Rs 100
+    [1250, 1000, 125],
+    [1255, 1000, 126], // 125.5 rounds up
+    [1254, 1000, 125],
+    [999, 1800, 180], // 18% VAT of Rs 9.99 = 179.82
+    [12345, 0, 0],
+    [12345, 10000, 12345],
+  ])("%i x %i bp = %i", (cents, bp, expected) => {
+    expect(percentOf(cents, bp)).toBe(expected);
+  });
+});
+
+describe("parseDiscount", () => {
+  it.each([
+    ["", 10000, 0],
+    ["50", 10000, 5000],
+    ["50.25", 10000, 5025],
+    ["10%", 10000, 1000],
+    ["12.5%", 10000, 1250],
+    ["100%", 10000, 10000],
+    ["33%", 1001, 330],
+    [" 5 % ", 2000, 100],
+  ])("%j of %i = %i", (text, base, expected) => {
+    expect(parseDiscount(text, base)).toBe(expected);
+  });
+
+  it.each([
+    ["101", 10000],
+    ["101%", 10000],
+    ["-5", 10000],
+    ["abc", 10000],
+    ["10.123%", 10000],
+    ["%", 10000],
+  ])("rejects %j of %i", (text, base) => {
+    expect(parseDiscount(text, base)).toBeNull();
+  });
+});
+
+describe("cartTotals", () => {
+  it("is all zero for an empty cart", () => {
+    expect(cartTotals(EMPTY_CART)).toEqual({
+      itemCount: 0,
+      grossTotal: 0,
+      lineDiscountTotal: 0,
+      subtotal: 0,
+      billDiscount: 0,
+      taxTotal: 0,
+      grandTotal: 0,
+    });
+  });
+
+  it("adds lines, line discounts and the bill discount", () => {
+    let cart = cartOf([soap, 2], [milk, 1]); // 24000 + 125050
+    cart = setLineDiscount(cart, 1, 4000);
+    cart = setBillDiscount(cart, 5050);
+    expect(cartTotals(cart)).toEqual({
+      itemCount: 3,
+      grossTotal: 149050,
+      lineDiscountTotal: 4000,
+      subtotal: 145050,
+      billDiscount: 5050,
+      taxTotal: 0,
+      grandTotal: 140000,
+    });
+  });
+
+  it("never lets the bill discount go past zero", () => {
+    const cart = setBillDiscount(cartOf([soap, 1]), 99999);
+    expect(cartTotals(cart)).toMatchObject({ billDiscount: 12000, grandTotal: 0 });
+  });
+
+  it("adds tax on the discounted subtotal", () => {
+    const cart = setBillDiscount(cartOf([soap, 1]), 2000); // 10000 taxable
+    expect(cartTotals(cart, 1800)).toMatchObject({ subtotal: 12000, taxTotal: 1800, grandTotal: 11800 });
+  });
+
+  it("rounds tax to the nearest cent", () => {
+    const cart = cartOf([{ ...soap, sell_price: 999 }, 1]);
+    expect(cartTotals(cart, 1800)).toMatchObject({ taxTotal: 180, grandTotal: 1179 });
+  });
+
+  it("matches line totals summed one by one for a 50-item bill", () => {
+    let cart: Cart = EMPTY_CART;
+    for (let i = 1; i <= 50; i++) cart = addItem(cart, { ...soap, id: i, sell_price: 1999 + i }, (i % 3) + 1);
+    const expected = cart.lines.reduce((sum, l) => sum + l.unitPrice * l.qty, 0);
+    expect(cartTotals(cart).grandTotal).toBe(expected);
+    expect(Number.isSafeInteger(cartTotals(cart).grandTotal)).toBe(true);
+  });
+});
+
+describe("summarisePayments", () => {
+  it("needs the full amount", () => {
+    expect(summarisePayments(10000, [{ method: "cash", amount: 6000 }])).toEqual({
+      paid: 6000,
+      remaining: 4000,
+      change: 0,
+      canComplete: false,
+      error: null,
+    });
+  });
+
+  it("gives change from cash", () => {
+    expect(summarisePayments(8750, [{ method: "cash", amount: 10000 }])).toMatchObject({
+      remaining: 0,
+      change: 1250,
+      canComplete: true,
+    });
+  });
+
+  it("completes with an exact card payment", () => {
+    expect(summarisePayments(8750, [{ method: "card", amount: 8750, reference: "1234" }])).toMatchObject({
+      change: 0,
+      canComplete: true,
+    });
+  });
+
+  it("splits card and cash, with change from the cash part", () => {
+    const result = summarisePayments(10000, [
+      { method: "card", amount: 6000 },
+      { method: "cash", amount: 5000 },
+    ]);
+    expect(result).toMatchObject({ paid: 11000, remaining: 0, change: 1000, canComplete: true });
+  });
+
+  it("refuses card payments over the bill", () => {
+    const result = summarisePayments(10000, [{ method: "card", amount: 10001 }]);
+    expect(result).toMatchObject({ canComplete: false, change: 0, error: expect.any(String) });
+  });
+
+  it("refuses zero payments", () => {
+    const result = summarisePayments(10000, [
+      { method: "card", amount: 10000 },
+      { method: "cash", amount: 0 },
+    ]);
+    expect(result.canComplete).toBe(false);
+  });
+
+  it("completes a free bill with no payment", () => {
+    expect(summarisePayments(0, [])).toMatchObject({ canComplete: true, change: 0 });
+  });
+
+  it("rejects fractional amounts", () => {
+    expect(() => summarisePayments(100, [{ method: "cash", amount: 10.5 }])).toThrow(RangeError);
+  });
+});
+
+describe("changeDue", () => {
+  it.each([
+    [8750, 10000, 1250],
+    [8750, 8750, 0],
+    [8750, 5000, 0],
+  ])("bill %i, tendered %i -> %i", (total, tendered, change) => {
+    expect(changeDue(total, tendered)).toBe(change);
+  });
+});
+
+describe("quickCashAmounts", () => {
+  it("offers the exact amount and round notes above it", () => {
+    expect(quickCashAmounts(87550)).toEqual([87550, 90000, 100000, 500000]);
+  });
+
+  it("does not repeat an amount that is already round", () => {
+    expect(quickCashAmounts(100000)).toEqual([100000, 500000]);
+  });
+
+  it("starts at zero for a free bill", () => {
+    expect(quickCashAmounts(0)).toEqual([0]);
+  });
+});
