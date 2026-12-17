@@ -1,4 +1,7 @@
 mod db;
+mod money;
+mod printer;
+mod receipt;
 mod sales;
 mod stock;
 
@@ -12,6 +15,7 @@ pub(crate) const DB_URL: &str = "sqlite:pos.db";
 pub(crate) const MIGRATIONS: &[(i64, &str, &str)] = &[
     (1, "schema", include_str!("../migrations/001_schema.sql")),
     (2, "sales", include_str!("../migrations/002_sales.sql")),
+    (3, "printing", include_str!("../migrations/003_printing.sql")),
 ];
 
 fn migrations() -> Vec<Migration> {
@@ -54,6 +58,9 @@ pub fn run() {
             stock::adjust_stock,
             stock::import_products,
             sales::complete_sale,
+            printer::print_receipt,
+            printer::print_test_page,
+            printer::open_cash_drawer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

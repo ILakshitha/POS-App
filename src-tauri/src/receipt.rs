@@ -1,0 +1,404 @@
+//! Builds 80 mm (or 58 mm) ESC/POS receipts. Pure: takes the receipt data and
+//! returns the bytes to send to the printer, so it can be tested without one.
+
+use crate::money::{format_amount, format_money};
+
+// ESC/POS commands.
+const INIT: &[u8] = &[0x1B, 0x40]; // ESC @
+const CODE_PAGE_437: &[u8] = &[0x1B, 0x74, 0x00]; // ESC t 0
+const ALIGN_LEFT: &[u8] = &[0x1B, 0x61, 0x00];
+const ALIGN_CENTER: &[u8] = &[0x1B, 0x61, 0x01];
+const BOLD_ON: &[u8] = &[0x1B, 0x45, 0x01];
+const BOLD_OFF: &[u8] = &[0x1B, 0x45, 0x00];
+const DOUBLE_SIZE: &[u8] = &[0x1D, 0x21, 0x11]; // GS ! : double width and height
+const DOUBLE_HEIGHT: &[u8] = &[0x1D, 0x21, 0x01];
+const NORMAL_SIZE: &[u8] = &[0x1D, 0x21, 0x00];
+/// Feed and partial cut: GS V 66 n.
+const FEED_AND_CUT: &[u8] = &[0x1D, 0x56, 0x42, 0x03];
+/// Pulse drawer pin 2: ESC p 0 t1 t2 (25 x 2 ms on, 250 x 2 ms off).
+pub const DRAWER_KICK: &[u8] = &[0x1B, 0x70, 0x00, 0x19, 0xFA];
+
+#[derive(Debug, Clone)]
+pub struct Shop {
+    pub name: String,
+    pub address: String,
+    pub phone: String,
+    pub footer: String,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReceiptItem {
+    pub name: String,
+    pub qty: i64,
+    pub unit_price: i64,
+    pub line_discount: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReceiptPayment {
+    pub method: String,
+    pub amount: i64,
+    pub change_given: i64,
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Receipt {
+    pub shop: Shop,
+    pub invoice_no: String,
+    pub created_at: String, // "YYYY-MM-DD HH:MM:SS"
+    pub cashier: String,
+    pub items: Vec<ReceiptItem>,
+    pub subtotal: i64,
+    pub bill_discount: i64,
+    pub tax_total: i64,
+    pub grand_total: i64,
+    pub payments: Vec<ReceiptPayment>,
+    /// Printed in large letters at the top, e.g. "REPRINT" or "VOID".
+    pub banner: Option<String>,
+}
+
+/// Characters per line in the printer's normal font for a paper width.
+pub fn columns_for(paper_width_mm: i64) -> usize {
+    if paper_width_mm <= 58 { 32 } else { 48 }
+}
+
+/// Thermal printers use a single-byte code page: keep printable ASCII, replace the rest.
+fn ascii(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            ' '..='~' => c,
+            '\u{2013}' | '\u{2014}' | '\u{2212}' => '-',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
+            _ => '?',
+        })
+        .collect()
+}
+
+/// Splits text into lines of at most `width` characters, breaking at spaces where possible.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in ascii(text).split_whitespace() {
+        let mut word = word.to_string();
+        while word.len() > width {
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            let rest = word.split_off(width);
+            lines.push(word);
+            word = rest;
+        }
+        let needed = if line.is_empty() { word.len() } else { line.len() + 1 + word.len() };
+        if needed > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// "left ........ right" padded to exactly `width` characters. Left text is cut if needed.
+pub fn two_columns(left: &str, right: &str, width: usize) -> String {
+    let left = ascii(left);
+    let right = ascii(right);
+    let room = width.saturating_sub(right.len() + 1);
+    let left: String = left.chars().take(room).collect();
+    format!("{left}{}{right}", " ".repeat(width - left.len() - right.len()))
+}
+
+struct Out {
+    bytes: Vec<u8>,
+    width: usize,
+}
+
+impl Out {
+    fn raw(&mut self, b: &[u8]) {
+        self.bytes.extend_from_slice(b);
+    }
+    fn line(&mut self, text: &str) {
+        self.bytes.extend_from_slice(ascii(text).as_bytes());
+        self.bytes.push(b'\n');
+    }
+    fn rule(&mut self) {
+        let rule = "-".repeat(self.width);
+        self.line(&rule);
+    }
+    fn pair(&mut self, left: &str, right: &str) {
+        let text = two_columns(left, right, self.width);
+        self.line(&text);
+    }
+}
+
+fn method_label(method: &str) -> &str {
+    match method {
+        "cash" => "Cash",
+        "card" => "Card",
+        "credit" => "On credit",
+        other => other,
+    }
+}
+
+/// The ESC/POS bytes for a receipt. Add `DRAWER_KICK` separately if the drawer should open.
+pub fn render(receipt: &Receipt, columns: usize) -> Vec<u8> {
+    let mut o = Out { bytes: Vec::with_capacity(2048), width: columns };
+    let shop = &receipt.shop;
+
+    o.raw(INIT);
+    o.raw(CODE_PAGE_437);
+
+    // Header
+    o.raw(ALIGN_CENTER);
+    if let Some(banner) = &receipt.banner {
+        o.raw(DOUBLE_SIZE);
+        o.raw(BOLD_ON);
+        o.line(banner);
+        o.raw(BOLD_OFF);
+        o.raw(NORMAL_SIZE);
+    }
+    o.raw(BOLD_ON);
+    o.raw(DOUBLE_HEIGHT);
+    for l in wrap(&shop.name, columns) {
+        o.line(&l);
+    }
+    o.raw(NORMAL_SIZE);
+    o.raw(BOLD_OFF);
+    for part in shop.address.lines().filter(|l| !l.trim().is_empty()) {
+        for l in wrap(part, columns) {
+            o.line(&l);
+        }
+    }
+    if !shop.phone.trim().is_empty() {
+        o.line(&format!("Tel: {}", shop.phone.trim()));
+    }
+    o.raw(ALIGN_LEFT);
+    o.rule();
+    o.pair("Invoice", &receipt.invoice_no);
+    o.pair("Date", receipt.created_at.get(..16).unwrap_or(&receipt.created_at));
+    o.pair("Cashier", &receipt.cashier);
+    o.rule();
+
+    // Items
+    for item in &receipt.items {
+        for l in wrap(&item.name, columns) {
+            o.line(&l);
+        }
+        let qty_price = format!("  {} x {}", item.qty, format_amount(item.unit_price));
+        o.pair(&qty_price, &format_amount(item.unit_price * item.qty));
+        if item.line_discount > 0 {
+            o.pair("  Discount", &format!("-{}", format_amount(item.line_discount)));
+        }
+    }
+    o.rule();
+
+    // Totals
+    o.pair("Subtotal", &format_amount(receipt.subtotal));
+    if receipt.bill_discount > 0 {
+        o.pair("Bill discount", &format!("-{}", format_amount(receipt.bill_discount)));
+    }
+    if receipt.tax_total > 0 {
+        o.pair("Tax", &format_amount(receipt.tax_total));
+    }
+    o.raw(BOLD_ON);
+    o.raw(DOUBLE_HEIGHT);
+    o.pair("TOTAL", &format_money(receipt.grand_total, &shop.currency));
+    o.raw(NORMAL_SIZE);
+    o.raw(BOLD_OFF);
+    let items: i64 = receipt.items.iter().map(|i| i.qty).sum();
+    o.line(&format!("{items} {}", if items == 1 { "item" } else { "items" }));
+    o.rule();
+
+    // Payments
+    let mut change = 0;
+    for p in &receipt.payments {
+        let label = match p.reference.as_deref().filter(|r| !r.is_empty()) {
+            Some(r) => format!("{} ({r})", method_label(&p.method)),
+            None => method_label(&p.method).to_string(),
+        };
+        o.pair(&label, &format_amount(p.amount));
+        change += p.change_given;
+    }
+    if change > 0 {
+        o.raw(BOLD_ON);
+        o.pair("Change", &format_amount(change));
+        o.raw(BOLD_OFF);
+    }
+
+    // Footer
+    if !shop.footer.trim().is_empty() {
+        o.rule();
+        o.raw(ALIGN_CENTER);
+        for part in shop.footer.lines() {
+            for l in wrap(part, columns) {
+                o.line(&l);
+            }
+        }
+        o.raw(ALIGN_LEFT);
+    }
+    o.raw(b"\n\n\n");
+    o.raw(FEED_AND_CUT);
+    o.bytes
+}
+
+/// A short page to check the printer, paper width and cutter.
+pub fn render_test_page(shop: &Shop, columns: usize, target: &str) -> Vec<u8> {
+    let mut o = Out { bytes: Vec::new(), width: columns };
+    o.raw(INIT);
+    o.raw(CODE_PAGE_437);
+    o.raw(ALIGN_CENTER);
+    o.raw(BOLD_ON);
+    o.raw(DOUBLE_SIZE);
+    o.line("TEST PRINT");
+    o.raw(NORMAL_SIZE);
+    o.raw(BOLD_OFF);
+    for l in wrap(&shop.name, columns) {
+        o.line(&l);
+    }
+    o.raw(ALIGN_LEFT);
+    o.rule();
+    o.pair("Printer", target);
+    o.pair("Columns", &columns.to_string());
+    o.pair("Amount", &format_money(125050, &shop.currency));
+    o.line(&"0123456789".repeat(columns.div_ceil(10))[..columns]);
+    o.rule();
+    o.raw(ALIGN_CENTER);
+    for l in wrap("If this is cut cleanly, printing works.", columns) {
+        o.line(&l);
+    }
+    o.raw(b"\n\n\n");
+    o.raw(FEED_AND_CUT);
+    o.bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shop() -> Shop {
+        Shop {
+            name: "Lanka Mini Mart".into(),
+            address: "12 Main Street\nKandy".into(),
+            phone: "081 222 3333".into(),
+            footer: "Thank you! Come again.".into(),
+            currency: "Rs".into(),
+        }
+    }
+
+    fn receipt() -> Receipt {
+        Receipt {
+            shop: shop(),
+            invoice_no: "INV-20261218-0001".into(),
+            created_at: "2026-12-18 14:30:12".into(),
+            cashier: "Owner".into(),
+            items: vec![
+                ReceiptItem { name: "Anchor Full Cream Milk Powder 400g Pack".into(), qty: 2, unit_price: 125000, line_discount: 5000 },
+                ReceiptItem { name: "Soap".into(), qty: 1, unit_price: 12000, line_discount: 0 },
+            ],
+            subtotal: 257000,
+            bill_discount: 7000,
+            tax_total: 0,
+            grand_total: 250000,
+            payments: vec![
+                ReceiptPayment { method: "card".into(), amount: 200000, change_given: 0, reference: Some("7781".into()) },
+                ReceiptPayment { method: "cash".into(), amount: 60000, change_given: 10000, reference: None },
+            ],
+            banner: None,
+        }
+    }
+
+    /// The printable text, with ESC/POS commands removed.
+    fn text(bytes: &[u8]) -> String {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                0x1B => i += match bytes.get(i + 1) { Some(0x40) => 2, Some(0x70) => 5, _ => 3 },
+                0x1D => i += match bytes.get(i + 1) { Some(0x56) => 4, _ => 3 },
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn receipt_has_everything_and_fits_the_paper() {
+        for columns in [48, 32] {
+            let bytes = render(&receipt(), columns);
+            let t = text(&bytes);
+            for needle in [
+                "Lanka Mini Mart", "12 Main Street", "Kandy", "Tel: 081 222 3333", "INV-20261218-0001",
+                "2026-12-18 14:30", "Owner", "2 x 1,250.00", "2,500.00", "-50.00", "Soap", "Subtotal",
+                "2,570.00", "Bill discount", "-70.00", "TOTAL", "Rs 2,500.00", "3 items", "Card (7781)",
+                "2,000.00", "Cash", "600.00", "Change", "100.00", "Thank you! Come again.",
+            ] {
+                assert!(t.contains(needle), "{columns} columns: missing {needle:?} in\n{t}");
+            }
+            for line in t.lines() {
+                assert!(line.len() <= columns, "{columns} columns: line too long: {line:?}");
+            }
+            assert!(!t.contains("Tax"), "no tax line when tax is 0");
+            assert!(bytes.starts_with(INIT));
+            assert!(bytes.ends_with(FEED_AND_CUT));
+            assert!(!bytes.windows(DRAWER_KICK.len()).any(|w| w == DRAWER_KICK));
+        }
+    }
+
+    #[test]
+    fn right_column_lines_up() {
+        let t = text(&render(&receipt(), 48));
+        let line = t.lines().find(|l| l.starts_with("Subtotal")).unwrap();
+        assert_eq!(line.len(), 48);
+        assert!(line.ends_with("2,570.00"));
+    }
+
+    #[test]
+    fn banner_and_tax_are_printed_when_present() {
+        let mut r = receipt();
+        r.banner = Some("REPRINT".into());
+        r.tax_total = 1800;
+        let t = text(&render(&r, 48));
+        assert!(t.starts_with("REPRINT"));
+        assert!(t.contains("Tax"));
+    }
+
+    #[test]
+    fn wraps_and_cleans_text() {
+        assert_eq!(wrap("Anchor Full Cream Milk Powder", 12), vec!["Anchor Full", "Cream Milk", "Powder"]);
+        assert_eq!(wrap("ABCDEFGHIJKLMNOP", 6), vec!["ABCDEF", "GHIJKL", "MNOP"]);
+        assert_eq!(wrap("Kiri — ශ්‍රී", 20), vec!["Kiri - ?????"]);
+        assert!(wrap("   ", 10).is_empty());
+    }
+
+    #[test]
+    fn two_columns_cuts_long_left_text() {
+        let line = two_columns("A very long product description here", "1,250.00", 20);
+        assert_eq!(line.len(), 20);
+        assert!(line.ends_with(" 1,250.00"));
+    }
+
+    #[test]
+    fn paper_widths() {
+        assert_eq!(columns_for(80), 48);
+        assert_eq!(columns_for(58), 32);
+    }
+
+    #[test]
+    fn test_page_fits_and_cuts() {
+        let bytes = render_test_page(&shop(), 32, "/dev/usb/lp0");
+        let t = text(&bytes);
+        assert!(t.contains("TEST PRINT") && t.contains("/dev/usb/lp0") && t.contains("Rs 1,250.50"));
+        assert!(t.lines().all(|l| l.len() <= 32));
+        assert!(bytes.ends_with(FEED_AND_CUT));
+    }
+}
