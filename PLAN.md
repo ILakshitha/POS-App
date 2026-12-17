@@ -88,8 +88,8 @@ Each phase ends with something that runs. Work through the phases in order and t
 - [x] Cart: change quantity, remove a line, line discount, bill discount
 - [x] Payment dialog: cash with a number pad and change shown, card with a reference, split payment
 - [x] Save the sale in one transaction and generate the invoice number (`INV-YYYYMMDD-0001`)
-- [ ] Hold and recall a bill
-- [ ] Keyboard shortcuts: F2 search, F12 pay, Esc clear
+- [x] Hold and recall a bill
+- [x] Keyboard shortcuts: F2 search, F12 pay, Esc clear
 
 **Done when:** a full sale saves correctly and stock goes down.
 

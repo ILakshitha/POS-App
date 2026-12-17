@@ -7,8 +7,10 @@ import {
   changeDue,
   changeQty,
   parseDiscount,
+  parseCartJson,
   percentOf,
   quickCashAmounts,
+  refreshCart,
   removeLine,
   setBillDiscount,
   setLineDiscount,
@@ -270,5 +272,55 @@ describe("quickCashAmounts", () => {
 
   it("starts at zero for a free bill", () => {
     expect(quickCashAmounts(0)).toEqual([0]);
+  });
+});
+
+describe("refreshCart", () => {
+  it("keeps an unchanged bill as it is", () => {
+    const cart = cartOf([soap, 2]);
+    expect(refreshCart(cart, new Map([[1, soap]]))).toEqual({ cart, changes: [] });
+  });
+
+  it("uses new prices and names, and reports price changes", () => {
+    const cart = cartOf([soap, 2]);
+    const { cart: next, changes } = refreshCart(cart, new Map([[1, { ...soap, name: "Soap 100g", sell_price: 13000 }]]));
+    expect(next.lines[0]).toMatchObject({ name: "Soap 100g", unitPrice: 13000, qty: 2 });
+    expect(changes).toEqual(["Soap 100g: price changed from Rs 120.00 to Rs 130.00."]);
+  });
+
+  it("removes products that are no longer sold", () => {
+    const { cart, changes } = refreshCart(cartOf([soap, 1], [milk, 1]), new Map([[2, milk]]));
+    expect(cart.lines.map((l) => l.productId)).toEqual([2]);
+    expect(changes[0]).toMatch(/Soap/);
+  });
+
+  it("reduces a discount that no longer fits a lower price", () => {
+    const cart = setLineDiscount(cartOf([soap, 1]), 1, 12000);
+    const { cart: next, changes } = refreshCart(cart, new Map([[1, { ...soap, sell_price: 5000 }]]));
+    expect(next.lines[0].lineDiscount).toBe(5000);
+    expect(changes).toHaveLength(2);
+  });
+
+  it("updates the stock used for warnings", () => {
+    const { cart } = refreshCart(cartOf([soap, 1]), new Map([[1, { ...soap, stock_qty: 0 }]]));
+    expect(cart.lines[0].stockQty).toBe(0);
+  });
+});
+
+describe("parseCartJson", () => {
+  it("round-trips a cart", () => {
+    const cart = setBillDiscount(setLineDiscount(cartOf([soap, 2], [milk, 1]), 1, 500), 100);
+    expect(parseCartJson(JSON.stringify(cart))).toEqual(cart);
+  });
+
+  it.each([
+    "not json",
+    "null",
+    "[]",
+    '{"lines":[],"billDiscount":-1}',
+    '{"lines":[{"productId":1}],"billDiscount":0}',
+    '{"lines":[{"productId":1,"name":"x","barcode":null,"unitPrice":1.5,"qty":1,"lineDiscount":0,"stockQty":1}],"billDiscount":0}',
+  ])("rejects %j", (json) => {
+    expect(parseCartJson(json)).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,10 +8,22 @@ import { CartPanel } from "@/components/sales/CartPanel";
 import { DiscountDialog, type DiscountTarget } from "@/components/sales/DiscountDialog";
 import { PaymentDialog } from "@/components/sales/PaymentDialog";
 import { SaleCompleteDialog } from "@/components/sales/SaleCompleteDialog";
+import { HoldDialog, RecallDialog } from "@/components/sales/HeldBillsDialogs";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useCurrency, useProducts, useTaxRate } from "@/hooks/useCatalog";
 import { useBarcodeScanner } from "@/hooks/useBarcodeScanner";
 import { findProductByBarcode, type CategoryFilter, type Product } from "@/lib/catalog";
-import { cartTotals, type Payment } from "@/lib/cart";
+import { cartTotals, refreshCart, type Payment } from "@/lib/cart";
+import { activeProductsById, defaultHoldLabel, deleteHeldBill, holdBill, listHeldBills, takeHeldBill } from "@/lib/heldBills";
 import { beepError, beepOk } from "@/lib/beep";
 import { completeSale, getDefaultSellerId, type SaleResult } from "@/lib/sales";
 import { cn } from "@/lib/utils";
@@ -23,7 +35,7 @@ export default function SalesPage() {
   const currency = useCurrency();
   const taxRateBp = useTaxRate();
   const queryClient = useQueryClient();
-  const { cart, add, clear } = useCartStore();
+  const { cart, add, clear, replace } = useCartStore();
   const totals = cartTotals(cart, taxRateBp);
 
   const [search, setSearch] = useState("");
@@ -37,8 +49,13 @@ export default function SalesPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [completed, setCompleted] = useState<SaleResult | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
+  const [holding, setHolding] = useState(false);
+  const [recalling, setRecalling] = useState(false);
+  const [recallError, setRecallError] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const { data: heldBills = [] } = useQuery({ queryKey: ["heldBills"], queryFn: listHeldBills });
 
-  const dialogOpen = discount !== null || paying || completed !== null;
+  const dialogOpen = discount !== null || paying || completed !== null || holding || recalling || confirmClear;
 
   useEffect(() => {
     if (!notice) return;
@@ -115,6 +132,81 @@ export default function SalesPage() {
     }
   }
 
+  async function putOnHold(label: string) {
+    try {
+      await holdBill({
+        cart,
+        label,
+        itemCount: totals.itemCount,
+        total: totals.grandTotal,
+        userId: await getDefaultSellerId(),
+      });
+      clear();
+      setNotice({ tone: "ok", text: "Bill put on hold" });
+    } catch (err) {
+      setNotice({ tone: "error", text: `Could not hold the bill: ${String(err)}` });
+    } finally {
+      setHolding(false);
+      void queryClient.invalidateQueries({ queryKey: ["heldBills"] });
+    }
+  }
+
+  async function recall(id: number) {
+    setRecallError(null);
+    try {
+      // Never lose the bill on screen: hold it first.
+      if (cart.lines.length > 0) {
+        await holdBill({
+          cart,
+          label: defaultHoldLabel(),
+          itemCount: totals.itemCount,
+          total: totals.grandTotal,
+          userId: await getDefaultSellerId(),
+        });
+      }
+      const held = await takeHeldBill(id);
+      const latest = await activeProductsById(held.lines.map((l) => l.productId));
+      const { cart: fresh, changes } = refreshCart(held, latest, currency);
+      replace(fresh);
+      setRecalling(false);
+      setNotice(changes.length ? { tone: "error", text: changes.join(" ") } : { tone: "ok", text: "Bill recalled" });
+    } catch (err) {
+      setRecallError(String(err));
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ["heldBills"] });
+    }
+  }
+
+  async function removeHeld(id: number) {
+    try {
+      await deleteHeldBill(id);
+    } catch (err) {
+      setRecallError(String(err));
+    }
+    void queryClient.invalidateQueries({ queryKey: ["heldBills"] });
+  }
+
+  // Keyboard shortcuts: F2 search, F12 pay, Esc clear search, then the bill.
+  useEffect(() => {
+    function onKeyDown(e: globalThis.KeyboardEvent) {
+      if (dialogOpen) return; // open dialogs handle their own keys, Esc closes them
+      if (e.key === "F2") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      } else if (e.key === "F12") {
+        e.preventDefault();
+        openPayment();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (search !== "") setSearch("");
+        else if (cart.lines.length > 0) setConfirmClear(true);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   function newSale() {
     setCompleted(null);
     setSearch("");
@@ -170,9 +262,25 @@ export default function SalesPage() {
         onDiscount={setDiscount}
         onPay={openPayment}
         actions={
-          <Button variant="outline" className="col-start-3 h-12 text-base" disabled={cart.lines.length === 0} onClick={clear}>
-            Clear
-          </Button>
+          <>
+            <Button variant="outline" className="h-12 text-base" disabled={cart.lines.length === 0} onClick={() => setHolding(true)}>
+              Hold
+            </Button>
+            <Button
+              variant="outline"
+              className="h-12 text-base"
+              disabled={heldBills.length === 0}
+              onClick={() => {
+                setRecallError(null);
+                setRecalling(true);
+              }}
+            >
+              Recall{heldBills.length > 0 && <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground">{heldBills.length}</span>}
+            </Button>
+            <Button variant="outline" className="h-12 text-base" disabled={cart.lines.length === 0} onClick={() => setConfirmClear(true)}>
+              Clear <kbd className="text-xs font-normal text-muted-foreground">Esc</kbd>
+            </Button>
+          </>
         }
       />
 
@@ -187,6 +295,41 @@ export default function SalesPage() {
         onComplete={finishSale}
       />
       <SaleCompleteDialog result={completed} currency={currency} onNewSale={newSale} />
+      <HoldDialog open={holding} onCancel={() => setHolding(false)} onHold={putOnHold} />
+      <RecallDialog
+        open={recalling}
+        bills={heldBills}
+        currency={currency}
+        cartHasItems={cart.lines.length > 0}
+        error={recallError}
+        onCancel={() => setRecalling(false)}
+        onRecall={recall}
+        onDelete={removeHeld}
+      />
+      <AlertDialog open={confirmClear} onOpenChange={setConfirmClear}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Clear this bill?</AlertDialogTitle>
+            <AlertDialogDescription>
+              All {totals.itemCount} {totals.itemCount === 1 ? "item" : "items"} will be removed. To keep it for later, use Hold instead.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-12 px-5 text-base">Keep bill</AlertDialogCancel>
+            <AlertDialogAction
+              autoFocus
+              variant="destructive"
+              className="h-12 px-5 text-base"
+              onClick={() => {
+                clear();
+                searchRef.current?.focus();
+              }}
+            >
+              Clear bill
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

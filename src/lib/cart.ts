@@ -1,7 +1,7 @@
 // The bill being rung up, as pure functions. Every function returns a new cart
 // and never changes the one it is given. All money is integer cents.
 
-import { parseMoney } from "./money";
+import { formatMoney, parseMoney } from "./money";
 
 export type CartLine = {
   productId: number;
@@ -210,4 +210,65 @@ export function quickCashAmounts(due: number): number[] {
     if (rounded > due) amounts.add(rounded);
   }
   return [...amounts].sort((a, b) => a - b).slice(0, 4);
+}
+
+// ---------- Held bills ----------
+
+/**
+ * Brings a recalled bill up to date with the products as they are now.
+ * `latest` holds the current product for each id, or nothing if it is no
+ * longer sold. Returns the updated cart and a note for each change.
+ */
+export function refreshCart(
+  cart: Cart,
+  latest: Map<number, CartProduct>,
+  currency?: string,
+): { cart: Cart; changes: string[] } {
+  const changes: string[] = [];
+  const lines: CartLine[] = [];
+  for (const line of cart.lines) {
+    const product = latest.get(line.productId);
+    if (!product) {
+      changes.push(`${line.name} is no longer sold and was removed.`);
+      continue;
+    }
+    let next: CartLine = { ...line, name: product.name, barcode: product.barcode, stockQty: product.stock_qty };
+    if (product.sell_price !== line.unitPrice) {
+      changes.push(
+        `${product.name}: price changed from ${formatMoney(line.unitPrice, currency)} to ${formatMoney(product.sell_price, currency)}.`,
+      );
+      next = { ...next, unitPrice: product.sell_price };
+    }
+    if (next.lineDiscount > lineGross(next)) {
+      changes.push(`${product.name}: discount reduced to fit the new price.`);
+      next = { ...next, lineDiscount: lineGross(next) };
+    }
+    lines.push(next);
+  }
+  return { cart: { ...cart, lines }, changes };
+}
+
+/** Reads a cart saved as JSON, or returns null if it is not a valid cart. */
+export function parseCartJson(json: string): Cart | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const isWhole = (n: unknown, min = 0) => typeof n === "number" && Number.isSafeInteger(n) && n >= min;
+  if (typeof value !== "object" || value === null) return null;
+  const { lines, billDiscount } = value as Partial<Cart>;
+  if (!Array.isArray(lines) || !isWhole(billDiscount)) return null;
+  const valid = lines.every(
+    (l: Partial<CartLine>) =>
+      isWhole(l.productId, 1) &&
+      typeof l.name === "string" &&
+      (l.barcode === null || typeof l.barcode === "string") &&
+      isWhole(l.unitPrice) &&
+      isWhole(l.qty, 1) &&
+      isWhole(l.lineDiscount) &&
+      typeof l.stockQty === "number",
+  );
+  return valid ? { lines: lines as CartLine[], billDiscount: billDiscount as number } : null;
 }
