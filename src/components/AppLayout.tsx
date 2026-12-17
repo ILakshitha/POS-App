@@ -5,6 +5,7 @@ import {
   Clock,
   LogOut,
   Package,
+  ReceiptText,
   Settings,
   ShoppingCart,
   Users,
@@ -18,6 +19,7 @@ import { useAuthStore, useCurrentUser } from "@/stores/authStore";
 const NAV: { to: string; label: string; icon: LucideIcon; permission?: Permission }[] = [
   { to: "/sales", label: "Sales", icon: ShoppingCart },
   { to: "/products", label: "Products", icon: Package },
+  { to: "/history", label: "History", icon: ReceiptText },
   { to: "/shift", label: "Shift", icon: Clock },
   { to: "/reports", label: "Reports", icon: BarChart3 },
   { to: "/users", label: "Users", icon: Users, permission: "manageUsers" },

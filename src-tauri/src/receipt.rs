@@ -336,11 +336,24 @@ pub fn render_z_report(shop: &Shop, z: &ShiftSummary, columns: usize, reprint: b
     o.pair("Card", &format_amount(z.card_sales));
     o.rule();
 
+    if z.refund_count > 0 {
+        o.raw(BOLD_ON);
+        o.line("REFUNDS");
+        o.raw(BOLD_OFF);
+        o.pair("Refunds", &z.refund_count.to_string());
+        o.pair("Cash", &format!("-{}", format_amount(z.cash_refunds)));
+        o.pair("Card", &format!("-{}", format_amount(z.card_refunds)));
+        o.rule();
+    }
+
     o.raw(BOLD_ON);
     o.line("CASH DRAWER");
     o.raw(BOLD_OFF);
     o.pair("Opening cash", &format_amount(z.opening_cash));
     o.pair("Cash sales", &format_amount(z.cash_sales));
+    if z.cash_refunds > 0 {
+        o.pair("Cash refunds", &format!("-{}", format_amount(z.cash_refunds)));
+    }
     o.pair("Expected", &format_amount(z.expected_cash));
     if let (Some(counted), Some(diff)) = (z.counted_cash, z.difference()) {
         o.pair("Counted", &format_amount(counted));
@@ -504,6 +517,9 @@ mod tests {
             total_sales: 1245000,
             cash_sales: 845000,
             card_sales: 400000,
+            refund_count: 0,
+            cash_refunds: 0,
+            card_refunds: 0,
             expected_cash: 1345000,
             counted_cash: Some(1344000),
             note: Some("One Rs 1,000 note missing".into()),
@@ -532,5 +548,13 @@ mod tests {
         over.counted_cash = Some(1345000);
         let t = text(&render_z_report(&shop(), &over, 48, true));
         assert!(t.contains(&two_columns("Difference", "0.00", 48)) && t.contains("(reprint)"));
+        assert!(!t.contains("REFUNDS"));
+
+        let mut refunds = z_summary();
+        refunds.refund_count = 2;
+        refunds.cash_refunds = 15000;
+        refunds.card_refunds = 5000;
+        let t = text(&render_z_report(&shop(), &refunds, 48, false));
+        assert!(t.contains("REFUNDS") && t.contains(&two_columns("Cash refunds", "-150.00", 48)));
     }
 }

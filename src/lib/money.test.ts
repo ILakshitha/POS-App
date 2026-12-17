@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAmount, formatMoney, parseMoney } from "./money";
+import { formatAmount, formatMoney, formatPlainAmount, parseMoney } from "./money";
 
 describe("formatMoney", () => {
   it.each([
@@ -83,5 +83,14 @@ describe("parseMoney", () => {
     for (const cents of [0, 1, 99, 100, 15050, 125000, 123456789, -4210]) {
       expect(parseMoney(formatMoney(cents))).toBe(cents);
     }
+  });
+});
+
+describe("formatPlainAmount", () => {
+  it("has no grouping or currency", () => {
+    expect(formatPlainAmount(125000)).toBe("1250.00");
+    expect(formatPlainAmount(123456789)).toBe("1234567.89");
+    expect(formatPlainAmount(-5)).toBe("-0.05");
+    expect(formatPlainAmount(0)).toBe("0.00");
   });
 });

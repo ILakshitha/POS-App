@@ -64,3 +64,28 @@ export function parseCsv(input: string, delimiter: string = detectDelimiter(inpu
 
   return { rows, error: null };
 }
+
+/** Quotes a field if it holds a comma, quote or line break; doubles quotes inside. */
+function csvField(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+/**
+ * Writes rows as CSV with CRLF line endings, as Excel expects.
+ * Text that a spreadsheet would run as a formula (=, +, -, @ at the start) gets a
+ * leading apostrophe, unless it is a plain number such as "-12.50".
+ */
+export function toCsv(rows: (string | number)[][]): string {
+  return rows
+    .map((row) =>
+      row
+        .map((cell) => {
+          const text = String(cell);
+          const formula = /^[=+\-@\t\r]/.test(text) && !/^-?\d+(\.\d+)?$/.test(text);
+          return csvField(formula ? `'${text}` : text);
+        })
+        .join(","),
+    )
+    .map((line) => line + "\r\n")
+    .join("");
+}

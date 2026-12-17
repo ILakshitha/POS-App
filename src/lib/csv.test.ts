@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectDelimiter, parseCsv } from "./csv";
+import { detectDelimiter, parseCsv, toCsv } from "./csv";
 
 describe("parseCsv", () => {
   it("parses simple rows", () => {
@@ -57,5 +57,21 @@ describe("detectDelimiter", () => {
     ["single\n", ","],
   ])("%j -> %s", (text, delimiter) => {
     expect(detectDelimiter(text)).toBe(delimiter);
+  });
+});
+
+describe("toCsv", () => {
+  it("writes plain rows with CRLF", () => {
+    expect(toCsv([["day", "total"], ["2026-12-18", "1250.00"]])).toBe("day,total\r\n2026-12-18,1250.00\r\n");
+  });
+  it("quotes commas, quotes and line breaks", () => {
+    expect(toCsv([['Milk, 1L', 'Say "hi"', "a\nb"]])).toBe('"Milk, 1L","Say ""hi""","a\nb"\r\n');
+  });
+  it("stops formulas but keeps negative numbers", () => {
+    expect(toCsv([["=1+1", "+SUM(A1)", "@x", "-12.50", -5, "-x"]])).toBe("'=1+1,'+SUM(A1),'@x,-12.50,-5,'-x\r\n");
+  });
+  it("round-trips through parseCsv", () => {
+    const rows = [["name", "note"], ["Tea, 100g", 'He said "ok"']];
+    expect(parseCsv(toCsv(rows)).rows).toEqual(rows);
   });
 });

@@ -3,6 +3,8 @@ mod db;
 mod money;
 mod printer;
 mod receipt;
+mod refunds;
+mod reports;
 mod sales;
 mod shift;
 mod stock;
@@ -19,6 +21,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str, &str)] = &[
     (2, "sales", include_str!("../migrations/002_sales.sql")),
     (3, "printing", include_str!("../migrations/003_printing.sql")),
     (4, "shifts", include_str!("../migrations/004_shifts.sql")),
+    (5, "refunds", include_str!("../migrations/005_refunds.sql")),
 ];
 
 fn migrations() -> Vec<Migration> {
@@ -78,6 +81,10 @@ pub fn run() {
             shift::open_shift,
             shift::close_shift,
             shift::shift_summary,
+            refunds::void_sale,
+            refunds::refund_sale,
+            reports::profit_report,
+            reports::save_csv,
             stock::create_product,
             stock::update_product,
             stock::adjust_stock,

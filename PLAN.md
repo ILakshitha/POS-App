@@ -115,11 +115,11 @@ Each phase ends with something that runs. Work through the phases in order and t
 
 ### Phase 5: Refunds and reports (week 8)
 
-- [ ] Sales history with search by invoice number or date
-- [ ] Void a sale (admin only), with stock returned
-- [ ] Refund some or all items
-- [ ] Reports: sales by day, best sellers, low stock, profit (admin only)
-- [ ] Export reports to CSV
+- [x] Sales history with search by invoice number or date
+- [x] Void a sale (admin only), with stock returned
+- [x] Refund some or all items
+- [x] Reports: sales by day, best sellers, low stock, profit (admin only)
+- [x] Export reports to CSV
 
 **Done when:** the owner can see today's totals and what to reorder.
 

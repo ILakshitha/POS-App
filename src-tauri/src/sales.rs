@@ -159,6 +159,8 @@ struct CheckedLine {
     product_id: i64,
     name: String,
     unit_price: i64,
+    /// Snapshot of the cost price, for profit reports.
+    unit_cost: i64,
     qty: i64,
     line_discount: i64,
 }
@@ -183,13 +185,13 @@ async fn save_in(conn: &mut SqliteConnection, sale: &SaleInput) -> Result<SaleRe
         if line.qty <= 0 {
             return Err("Quantities must be 1 or more.".into());
         }
-        let product: Option<(String, i64, i64)> =
-            sqlx::query_as("SELECT name, sell_price, is_active FROM products WHERE id = ?")
+        let product: Option<(String, i64, i64, i64)> =
+            sqlx::query_as("SELECT name, sell_price, is_active, cost_price FROM products WHERE id = ?")
                 .bind(line.product_id)
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(db_error)?;
-        let (name, price, active) = product.ok_or("A product on the bill no longer exists.")?;
+        let (name, price, active, cost) = product.ok_or("A product on the bill no longer exists.")?;
         if active != 1 {
             return Err(format!("{name} is no longer sold. Remove it from the bill."));
         }
@@ -203,6 +205,7 @@ async fn save_in(conn: &mut SqliteConnection, sale: &SaleInput) -> Result<SaleRe
             product_id: line.product_id,
             name,
             unit_price: price,
+            unit_cost: cost,
             qty: line.qty,
             line_discount: line.line_discount,
         });
@@ -255,13 +258,14 @@ async fn save_in(conn: &mut SqliteConnection, sale: &SaleInput) -> Result<SaleRe
 
     for l in &lines {
         sqlx::query(
-            "INSERT INTO sale_items (sale_id, product_id, product_name, unit_price, qty, line_discount, line_total)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sale_items (sale_id, product_id, product_name, unit_price, unit_cost, qty, line_discount, line_total)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(sale_id)
         .bind(l.product_id)
         .bind(&l.name)
         .bind(l.unit_price)
+        .bind(l.unit_cost)
         .bind(l.qty)
         .bind(l.line_discount)
         .bind(l.unit_price * l.qty - l.line_discount)

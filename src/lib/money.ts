@@ -20,6 +20,11 @@ export function formatAmount(cents: number): string {
   return `${negative ? "-" : ""}${grouped}.${String(fraction).padStart(2, "0")}`;
 }
 
+/** 125000 -> "1250.00": no grouping, for CSV files that spreadsheets read as numbers. */
+export function formatPlainAmount(cents: number): string {
+  return formatAmount(cents).replace(/,/g, "");
+}
+
 /** 125000 -> "Rs 1,250.00". Negative: "-Rs 1,250.00". */
 export function formatMoney(cents: number, currency: string = DEFAULT_CURRENCY): string {
   const amount = formatAmount(cents);

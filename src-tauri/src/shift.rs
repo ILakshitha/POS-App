@@ -34,6 +34,10 @@ pub struct ShiftSummary {
     /// Cash kept from sales: cash handed over less the change given back.
     pub cash_sales: i64,
     pub card_sales: i64,
+    /// Refunds given in this shift (for sales from any shift).
+    pub refund_count: i64,
+    pub cash_refunds: i64,
+    pub card_refunds: i64,
     pub expected_cash: i64,
     /// None until the shift is closed.
     pub counted_cash: Option<i64>,
@@ -48,8 +52,8 @@ impl ShiftSummary {
 }
 
 /// The cash that should be in the drawer.
-pub(crate) fn expected_cash(opening_cash: i64, cash_sales: i64) -> i64 {
-    opening_cash + cash_sales
+pub(crate) fn expected_cash(opening_cash: i64, cash_sales: i64, cash_refunds: i64) -> i64 {
+    opening_cash + cash_sales - cash_refunds
 }
 
 fn check_cash(amount: i64) -> Result<(), String> {
@@ -86,15 +90,17 @@ pub(crate) async fn summarise(conn: &mut SqliteConnection, shift_id: i64) -> Res
         return Err("That shift does not exist.".into());
     };
 
+    // A sale refunded later still counts as a sale of its shift; the refund
+    // counts in the shift it was given. Voided sales never happened.
     let (sale_count, void_count, subtotal, bill_discounts, tax, total_sales): (i64, i64, i64, i64, i64, i64) =
         sqlx::query_as(
             "SELECT
-                COALESCE(SUM(status = 'completed'), 0),
+                COALESCE(SUM(status <> 'voided'), 0),
                 COALESCE(SUM(status = 'voided'), 0),
-                COALESCE(SUM(CASE WHEN status = 'completed' THEN subtotal END), 0),
-                COALESCE(SUM(CASE WHEN status = 'completed' THEN discount_total END), 0),
-                COALESCE(SUM(CASE WHEN status = 'completed' THEN tax_total END), 0),
-                COALESCE(SUM(CASE WHEN status = 'completed' THEN grand_total END), 0)
+                COALESCE(SUM(CASE WHEN status <> 'voided' THEN subtotal END), 0),
+                COALESCE(SUM(CASE WHEN status <> 'voided' THEN discount_total END), 0),
+                COALESCE(SUM(CASE WHEN status <> 'voided' THEN tax_total END), 0),
+                COALESCE(SUM(CASE WHEN status <> 'voided' THEN grand_total END), 0)
              FROM sales WHERE shift_id = ?",
         )
         .bind(shift_id)
@@ -107,7 +113,18 @@ pub(crate) async fn summarise(conn: &mut SqliteConnection, shift_id: i64) -> Res
             COALESCE(SUM(CASE WHEN p.method = 'cash' THEN p.amount - p.change_given END), 0),
             COALESCE(SUM(CASE WHEN p.method = 'card' THEN p.amount END), 0)
          FROM payments p JOIN sales s ON s.id = p.sale_id
-         WHERE s.shift_id = ? AND s.status = 'completed'",
+         WHERE s.shift_id = ? AND s.status <> 'voided'",
+    )
+    .bind(shift_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_error)?;
+
+    let (refund_count, cash_refunds, card_refunds): (i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*),
+            COALESCE(SUM(CASE WHEN method = 'cash' THEN amount END), 0),
+            COALESCE(SUM(CASE WHEN method = 'card' THEN amount END), 0)
+         FROM refunds WHERE shift_id = ?",
     )
     .bind(shift_id)
     .fetch_one(&mut *conn)
@@ -129,7 +146,10 @@ pub(crate) async fn summarise(conn: &mut SqliteConnection, shift_id: i64) -> Res
         total_sales,
         cash_sales,
         card_sales,
-        expected_cash: expected_cash(opening_cash, cash_sales),
+        refund_count,
+        cash_refunds,
+        card_refunds,
+        expected_cash: expected_cash(opening_cash, cash_sales, cash_refunds),
         counted_cash,
         note,
     })
@@ -334,8 +354,9 @@ mod tests {
 
     #[test]
     fn expected_cash_is_float_plus_cash_kept() {
-        assert_eq!(expected_cash(5000, 12500), 17500);
-        assert_eq!(expected_cash(0, 0), 0);
+        assert_eq!(expected_cash(5000, 12500, 0), 17500);
+        assert_eq!(expected_cash(5000, 12500, 2000), 15500);
+        assert_eq!(expected_cash(0, 0, 0), 0);
     }
 
     #[test]
@@ -364,10 +385,15 @@ mod tests {
             let me = admin();
             let shift = start_shift(&db, &me, 5000).await.unwrap().shift_id;
             sell(&db, &me, shift, vec![("cash", 1000)]).await; // 500 kept, 500 change
-            sell(&db, &me, shift, vec![("card", 500)]).await;
+            let by_card = sell(&db, &me, shift, vec![("card", 500)]).await;
             sell(&db, &me, shift, vec![("card", 200), ("cash", 300)]).await;
             let voided = sell(&db, &me, shift, vec![("cash", 500)]).await;
             sqlx::query("UPDATE sales SET status = 'voided' WHERE id = ?").bind(voided).execute(&db).await.unwrap();
+            // A fully refunded sale is still a sale of this shift; its refund is counted separately.
+            sqlx::query("UPDATE sales SET status = 'refunded' WHERE id = ?").bind(by_card).execute(&db).await.unwrap();
+            sqlx::query("INSERT INTO refunds (sale_id, user_id, shift_id, method, amount) VALUES (?, 1, ?, 'card', 500), (?, 1, ?, 'cash', 100)")
+                .bind(by_card).bind(shift).bind(by_card).bind(shift)
+                .execute(&db).await.unwrap();
 
             let closed = end_shift(&db, &me, 5700, Some("  short by 1  ".into())).await.unwrap();
             assert_eq!(closed.sale_count, 3);
@@ -376,9 +402,10 @@ mod tests {
             assert_eq!(closed.total_sales, 1500);
             assert_eq!(closed.cash_sales, 800);
             assert_eq!(closed.card_sales, 700);
-            assert_eq!(closed.expected_cash, 5800);
+            assert_eq!((closed.refund_count, closed.cash_refunds, closed.card_refunds), (2, 100, 500));
+            assert_eq!(closed.expected_cash, 5700);
             assert_eq!(closed.counted_cash, Some(5700));
-            assert_eq!(closed.difference(), Some(-100));
+            assert_eq!(closed.difference(), Some(0));
             assert_eq!(closed.closed_by.as_deref(), Some("Owner"));
             assert!(closed.closed_at.is_some());
             assert_eq!(closed.note.as_deref(), Some("short by 1"));
@@ -388,7 +415,7 @@ mod tests {
                 .fetch_one(&db)
                 .await
                 .unwrap();
-            assert_eq!(stored, (5800, 5700));
+            assert_eq!(stored, (5700, 5700));
         });
     }
 
