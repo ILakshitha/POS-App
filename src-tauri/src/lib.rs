@@ -1,3 +1,5 @@
+mod db;
+mod sales;
 mod stock;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -5,14 +7,37 @@ use tauri_plugin_sql::{Migration, MigrationKind};
 /// Must match `DB_URL` in `src/lib/db.ts`.
 pub(crate) const DB_URL: &str = "sqlite:pos.db";
 
-/// Never edit a migration that has already run on a real database: add a new one.
+/// Database migrations, in order. Never edit one that has already run on a real
+/// database (its checksum is stored): add a new one instead.
+pub(crate) const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (1, "schema", include_str!("../migrations/001_schema.sql")),
+    (2, "sales", include_str!("../migrations/002_sales.sql")),
+];
+
 fn migrations() -> Vec<Migration> {
-    vec![Migration {
-        version: 1,
-        description: "schema",
-        sql: include_str!("../migrations/001_schema.sql"),
-        kind: MigrationKind::Up,
-    }]
+    MIGRATIONS
+        .iter()
+        .map(|&(version, description, sql)| Migration {
+            version,
+            description,
+            sql,
+            kind: MigrationKind::Up,
+        })
+        .collect()
+}
+
+/// An in-memory database with every migration applied, for tests.
+#[cfg(test)]
+pub(crate) async fn test_db() -> sqlx::Pool<sqlx::Sqlite> {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    for (_, _, sql) in MIGRATIONS {
+        sqlx::raw_sql(*sql).execute(&pool).await.unwrap();
+    }
+    pool
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -27,7 +52,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             stock::create_product,
             stock::adjust_stock,
-            stock::import_products
+            stock::import_products,
+            sales::complete_sale,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

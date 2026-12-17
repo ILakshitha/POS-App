@@ -7,27 +7,9 @@
 use serde::Deserialize;
 use sqlx::{Pool, Sqlite, SqliteConnection};
 use tauri::State;
-use tauri_plugin_sql::{DbInstances, DbPool};
+use tauri_plugin_sql::DbInstances;
 
-use crate::DB_URL;
-
-fn db_error(err: sqlx::Error) -> String {
-    err.to_string()
-}
-
-async fn pool(instances: &DbInstances) -> Result<Pool<Sqlite>, String> {
-    instances
-        .0
-        .read()
-        .await
-        .get(DB_URL)
-        .and_then(|db| match db {
-            DbPool::Sqlite(pool) => Some(pool.clone()),
-            #[allow(unreachable_patterns)]
-            _ => None,
-        })
-        .ok_or_else(|| "The database is not open yet.".to_string())
-}
+use crate::db::{db_error, pool};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,21 +213,8 @@ async fn apply_adjustment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
-    /// A fresh in-memory database with the real schema. One connection, so it is one database.
-    async fn test_db() -> Pool<Sqlite> {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::raw_sql(include_str!("../migrations/001_schema.sql"))
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool
-    }
+    use crate::test_db;
 
     fn product(barcode: Option<&str>, opening_stock: i64) -> NewProduct {
         NewProduct {

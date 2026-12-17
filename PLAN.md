@@ -83,11 +83,11 @@ Each phase ends with something that runs. Work through the phases in order and t
 
 ### Phase 2: Sales screen (weeks 3–5)
 
-- [ ] Layout: product grid and search on the left, cart on the right, a large Pay button
-- [ ] Barcode scanner input: fast keystrokes ending in Enter add the product to the cart
-- [ ] Cart: change quantity, remove a line, line discount, bill discount
-- [ ] Payment dialog: cash with a number pad and change shown, card with a reference, split payment
-- [ ] Save the sale in one transaction and generate the invoice number (`INV-YYYYMMDD-0001`)
+- [x] Layout: product grid and search on the left, cart on the right, a large Pay button
+- [x] Barcode scanner input: fast keystrokes ending in Enter add the product to the cart
+- [x] Cart: change quantity, remove a line, line discount, bill discount
+- [x] Payment dialog: cash with a number pad and change shown, card with a reference, split payment
+- [x] Save the sale in one transaction and generate the invoice number (`INV-YYYYMMDD-0001`)
 - [ ] Hold and recall a bill
 - [ ] Keyboard shortcuts: F2 search, F12 pay, Esc clear
 

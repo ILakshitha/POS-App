@@ -135,6 +135,19 @@ export async function adjustStock(
   return invoke<number>("adjust_stock", { productId, changeQty, reason, note: note || null });
 }
 
+/** The active product with exactly this barcode, if any. */
+export async function findProductByBarcode(barcode: string): Promise<Product | null> {
+  const db = await getDb();
+  const rows = await db.select<Product[]>(
+    `SELECT p.id, p.barcode, p.name, p.category_id, c.name AS category_name,
+            p.cost_price, p.sell_price, p.stock_qty, p.low_stock_at, p.is_active
+     FROM products p LEFT JOIN categories c ON c.id = p.category_id
+     WHERE p.barcode = $1 AND p.is_active = 1`,
+    [barcode.trim()],
+  );
+  return rows[0] ?? null;
+}
+
 // ---------- CSV import ----------
 
 /** Barcodes, names and categories already saved, to check an import against. */

@@ -1,26 +1,124 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ProductGrid } from "@/components/sales/ProductGrid";
 import { CartPanel } from "@/components/sales/CartPanel";
 import { DiscountDialog, type DiscountTarget } from "@/components/sales/DiscountDialog";
-import { useCurrency, useTaxRate } from "@/hooks/useCatalog";
-import type { CategoryFilter, Product } from "@/lib/catalog";
+import { PaymentDialog } from "@/components/sales/PaymentDialog";
+import { SaleCompleteDialog } from "@/components/sales/SaleCompleteDialog";
+import { useCurrency, useProducts, useTaxRate } from "@/hooks/useCatalog";
+import { useBarcodeScanner } from "@/hooks/useBarcodeScanner";
+import { findProductByBarcode, type CategoryFilter, type Product } from "@/lib/catalog";
+import { cartTotals, type Payment } from "@/lib/cart";
+import { beepError, beepOk } from "@/lib/beep";
+import { completeSale, getDefaultSellerId, type SaleResult } from "@/lib/sales";
+import { cn } from "@/lib/utils";
 import { useCartStore } from "@/stores/cartStore";
+
+type Notice = { tone: "ok" | "error"; text: string } | null;
 
 export default function SalesPage() {
   const currency = useCurrency();
   const taxRateBp = useTaxRate();
+  const queryClient = useQueryClient();
   const { cart, add, clear } = useCartStore();
+  const totals = cartTotals(cart, taxRateBp);
 
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
-  const [discount, setDiscount] = useState<DiscountTarget | null>(null);
+  const { data: matches = [] } = useProducts({ search, category, includeInactive: false });
   const searchRef = useRef<HTMLInputElement>(null);
 
-  function pick(product: Product) {
-    add(product);
+  const [discount, setDiscount] = useState<DiscountTarget | null>(null);
+  const [paying, setPaying] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [completed, setCompleted] = useState<SaleResult | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+
+  const dialogOpen = discount !== null || paying || completed !== null;
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 3000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  function addToCart(product: Product) {
+    try {
+      add(product);
+      setNotice({ tone: "ok", text: `Added ${product.name}` });
+    } catch (err) {
+      setNotice({ tone: "error", text: String(err) });
+    }
+  }
+
+  async function addByBarcode(code: string): Promise<boolean> {
+    const product = await findProductByBarcode(code);
+    if (!product) {
+      beepError();
+      setNotice({ tone: "error", text: `No product has barcode ${code}` });
+      return false;
+    }
+    beepOk();
+    addToCart(product);
+    return true;
+  }
+
+  useBarcodeScanner((code) => {
+    // The scanner typed the code into the search box if it had focus: take it out again.
+    setSearch((s) => (s.endsWith(code) ? s.slice(0, -code.length) : s));
+    void addByBarcode(code);
+  }, !dialogOpen);
+
+  /** Enter in the search box: an exact barcode, or the only product shown. */
+  async function searchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== "Enter" || search.trim() === "") return;
+    e.preventDefault();
+    const exact = matches.find((p) => p.barcode === search.trim());
+    if (exact || matches.length === 1) {
+      beepOk();
+      addToCart(exact ?? matches[0]);
+      setSearch("");
+    } else if (matches.length === 0 && (await addByBarcode(search))) {
+      setSearch("");
+    }
+  }
+
+  function openPayment() {
+    if (cart.lines.length === 0) return;
+    setSaveError(null);
+    setPaying(true);
+  }
+
+  async function finishSale(payments: Payment[]) {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const result = await completeSale({
+        userId: await getDefaultSellerId(),
+        shiftId: null,
+        cart,
+        payments,
+        expectedTotal: totals.grandTotal,
+      });
+      clear();
+      setPaying(false);
+      setCompleted(result);
+      void queryClient.invalidateQueries({ queryKey: ["products"] });
+    } catch (err) {
+      setSaveError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function newSale() {
+    setCompleted(null);
+    setSearch("");
+    setTimeout(() => searchRef.current?.focus(), 0);
   }
 
   return (
@@ -36,6 +134,7 @@ export default function SalesPage() {
             autoFocus
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={searchKeyDown}
             className="h-12 pr-12 pl-10 text-lg md:text-lg"
           />
           {search && (
@@ -52,14 +151,24 @@ export default function SalesPage() {
             </button>
           )}
         </div>
-        <ProductGrid search={search} category={category} onCategoryChange={setCategory} onPick={pick} />
+        <ProductGrid search={search} category={category} onCategoryChange={setCategory} onPick={addToCart} />
+        <p
+          role="status"
+          className={cn(
+            "h-6 shrink-0 text-sm font-medium transition-opacity",
+            notice ? "opacity-100" : "opacity-0",
+            notice?.tone === "error" ? "text-destructive" : "text-green-700",
+          )}
+        >
+          {notice?.text}
+        </p>
       </section>
 
       <CartPanel
         currency={currency}
         taxRateBp={taxRateBp}
         onDiscount={setDiscount}
-        onPay={() => {}}
+        onPay={openPayment}
         actions={
           <Button variant="outline" className="col-start-3 h-12 text-base" disabled={cart.lines.length === 0} onClick={clear}>
             Clear
@@ -68,6 +177,16 @@ export default function SalesPage() {
       />
 
       <DiscountDialog target={discount} currency={currency} onClose={() => setDiscount(null)} />
+      <PaymentDialog
+        open={paying}
+        total={totals.grandTotal}
+        currency={currency}
+        saving={saving}
+        error={saveError}
+        onCancel={() => setPaying(false)}
+        onComplete={finishSale}
+      />
+      <SaleCompleteDialog result={completed} currency={currency} onNewSale={newSale} />
     </div>
   );
 }
