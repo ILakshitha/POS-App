@@ -72,11 +72,11 @@ Each phase ends with something that runs. Work through the phases in order and t
 
 ### Phase 1: Products (weeks 2–3)
 
-- [ ] `money.ts`: convert cents to and from text like "Rs 1,250.00", with tests
-- [ ] Categories: add, edit, delete
-- [ ] Products list with search by name or barcode, and filter by category
-- [ ] Add and edit form: barcode, name, category, cost, price, stock, low-stock level
-- [ ] Stock adjustment dialog that writes to `stock_movements`
+- [x] `money.ts`: convert cents to and from text like "Rs 1,250.00", with tests
+- [x] Categories: add, edit, delete
+- [x] Products list with search by name or barcode, and filter by category
+- [x] Add and edit form: barcode, name, category, cost, price, stock, low-stock level
+- [x] Stock adjustment dialog that writes to `stock_movements`
 - [ ] CSV import for the shop's existing product list
 
 **Done when:** the shop's products are in the app.
