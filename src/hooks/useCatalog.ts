@@ -32,6 +32,16 @@ export function useCurrency(): string {
   return data || DEFAULT_CURRENCY;
 }
 
+/** Tax rate in basis points (1800 = 18%), from settings. 0 when not set. */
+export function useTaxRate(): number {
+  const { data } = useQuery({
+    queryKey: keys.setting("tax_rate_bp"),
+    queryFn: () => catalog.getSetting("tax_rate_bp"),
+  });
+  const rate = Number(data ?? 0);
+  return Number.isSafeInteger(rate) && rate >= 0 ? rate : 0;
+}
+
 /** Product counts live on categories and category names on products, so refresh both. */
 function useInvalidateCatalog() {
   const client = useQueryClient();
