@@ -64,8 +64,8 @@ Each phase ends with something that runs. Work through the phases in order and t
 
 - [ ] Install the WebKit, libsoup and JavaScriptCore dev packages, then confirm with `pkg-config`
 - [ ] Move the project to `~/pos-app` and get `npm run tauri dev` showing a window
-- [ ] Add Tailwind, shadcn/ui, React Router and Zustand
-- [ ] Add tauri-plugin-sql and load `schema.sql` as migration 001
+- [x] Add Tailwind, shadcn/ui, React Router and Zustand
+- [x] Add tauri-plugin-sql and load `schema.sql` as migration 001
 - [ ] Create a GitHub repo and push the first commit
 
 **Done when:** the app opens and the database tables exist.

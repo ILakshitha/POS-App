@@ -47,12 +47,25 @@ CREATE TABLE customers (
     created_at    TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
+-- ---------- End-of-day cash closing ----------
+CREATE TABLE shifts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL REFERENCES users(id),
+    opened_at       TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    closed_at       TEXT,
+    opening_cash    INTEGER NOT NULL DEFAULT 0,
+    expected_cash   INTEGER,                     -- opening + cash sales - cash refunds
+    counted_cash    INTEGER,                     -- what the cashier actually counted
+    note            TEXT
+);
+
 -- ---------- Sales ----------
 CREATE TABLE sales (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     invoice_no      TEXT    NOT NULL UNIQUE,     -- e.g. 'INV-20261124-0001'
     user_id         INTEGER NOT NULL REFERENCES users(id),
     customer_id     INTEGER REFERENCES customers(id),
+    shift_id        INTEGER REFERENCES shifts(id),  -- NULL until shifts are enforced (Phase 4)
     subtotal        INTEGER NOT NULL,            -- sum of line totals, cents
     discount_total  INTEGER NOT NULL DEFAULT 0,  -- bill-level discount, cents
     tax_total       INTEGER NOT NULL DEFAULT 0,
@@ -63,6 +76,7 @@ CREATE TABLE sales (
     created_at      TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX idx_sales_created ON sales(created_at);
+CREATE INDEX idx_sales_shift ON sales(shift_id);
 
 CREATE TABLE sale_items (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,18 +114,6 @@ CREATE TABLE stock_movements (
     created_at      TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX idx_stock_product ON stock_movements(product_id);
-
--- ---------- End-of-day cash closing ----------
-CREATE TABLE shifts (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id         INTEGER NOT NULL REFERENCES users(id),
-    opened_at       TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
-    closed_at       TEXT,
-    opening_cash    INTEGER NOT NULL DEFAULT 0,
-    expected_cash   INTEGER,                     -- opening + cash sales - cash refunds
-    counted_cash    INTEGER,                     -- what the cashier actually counted
-    note            TEXT
-);
 
 -- ---------- Settings (shop name, receipt header/footer, printer, tax rate) ----------
 CREATE TABLE settings (

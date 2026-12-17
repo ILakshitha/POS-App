@@ -1,85 +1,48 @@
-# CLAUDE.md
+# POS App — Instructions for Claude Code
 
-Instructions for Claude Code working on this project. Read this every session.
-For full context see `overview.md`; for the build checklist see `plan.md`.
+Offline-first retail POS desktop app for a small shop. The full plan is in `PLAN.md`; the database schema is in `src-tauri/migrations/001_schema.sql`.
 
-## What this project is
+## Stack
+- Tauri 2 (Rust backend) + React + TypeScript + Vite
+- Tailwind CSS + shadcn/ui
+- Zustand for cart/auth state, TanStack Query for data
+- SQLite via tauri-plugin-sql
+- Vitest for unit tests
 
-An AI-powered Telegram community simulation for a **trading** group. Multiple
-bots hold conversations inside one Telegram group. A central Python backend
-controls every bot. Bots only talk in the group — never in private chats.
+## Dev machine
+- Kali Linux. Use `apt` for system packages and never run npm or the app as root.
+- Run: `npm run tauri dev`. Test: `npx vitest run`. Rust checks: `cd src-tauri && cargo check`.
+- Windows installers are built by GitHub Actions (`tauri-action`), not locally.
 
-## Golden rules
+## Rules (must follow)
+- Money is ALWAYS an integer in cents. Never use floats for money. Format only for display via `src/lib/money.ts` (e.g. "Rs 1,250.00").
+- A completed sale is saved in ONE database transaction: `sales`, `sale_items`, `payments`, `stock_movements`, and the `products.stock_qty` update together.
+- Every stock change writes a row to `stock_movements`.
+- Never hard-delete products; set `is_active = 0`.
+- `sale_items` stores a snapshot of product name and price at sale time.
+- Business logic (cart totals, discounts, tax, change) lives in pure functions in `src/lib/` with unit tests. No business logic inside React components.
+- Anything touching the OS (printing, backups, file access, PIN hashing) is a Rust Tauri command in `src-tauri/src/`.
+- PINs are hashed with argon2 in Rust; never stored or logged in plain text.
+- Cashier role must not be able to edit prices, void sales, or see cost/profit. Enforce in both UI and commands.
+- UI must work at 1366×768 and with touch: large buttons, no hover-only actions.
 
-1. **One phase at a time.** Work only on the current phase from `plan.md`.
-   Do not jump ahead or build future phases unprompted. End each phase in a
-   runnable, working state.
-2. **Bots are thin adapters.** A bot file contains only Telegram glue. All
-   decisions — who talks, when, what they say — live in `services/`. Never put
-   conversation logic inside a bot file.
-3. **Shared backend, two Applications.** `python-telegram-bot` runs each bot in
-   its own `Application` with its own polling loop. Run both `Application`
-   objects together under one shared async runner (`runner.py`). They share a
-   single engine, scheduler, and DB. Do NOT try to drive both bots from one
-   synchronous `main.py` — it does not work with PTB's async model.
-4. **Secrets stay in `.env`.** Never hardcode tokens or the group ID. Never
-   print them in logs. `.env` is gitignored. Read config only via `config.py`.
-5. **Commit after each working phase.** Keep commits small and phase-scoped.
+## Printing
+- 80 mm thermal printer, ESC/POS commands built in `src-tauri/src/printer.rs`.
+- Linux testing: write bytes to `/dev/usb/lp0`. Windows: raw print via the spooler by printer name. LAN: TCP to port 9100.
+- Paper cut and cash drawer kick are ESC/POS commands at the end of the receipt.
 
-## Tech stack — do not substitute without asking
-
-- Python 3.11+
-- `python-telegram-bot==22.7` (pinned — it is async; use `async`/`await`)
-- `APScheduler` for scheduling
-- `SQLite` via the stdlib `sqlite3` module
-- `python-dotenv` for config
-- Phase 6 AI: Anthropic API / OpenAI / Ollama (decided at Phase 6)
-
-## Project structure
-
+## Folder layout
 ```
-bots/          thin Telegram adapters (moderator_bot.py, community_bot.py)
-services/      message_engine.py, scheduler_service.py, database.py
-database/      trading.db (gitignored, created at runtime)
-data/          seed_topics.py (starter trading topics + personalities)
-config.py      loads + validates .env
-runner.py      entry point — shared async runner for both bots
+src/pages/        Sales, Products, Reports, Settings, Login, Shift
+src/components/   ProductGrid, Cart, PaymentDialog, NumPad
+src/lib/          money.ts, cart.ts, db.ts, invoice.ts
+src/stores/       cartStore.ts, authStore.ts
+src-tauri/src/    main.rs, printer.rs, backup.rs
+src-tauri/migrations/  001_schema.sql
 ```
 
-## Coding conventions
-
-- Async throughout (PTB 22.x is async-only).
-- Type hints on function signatures.
-- The reply-generation function must keep a **stable signature** across phases
-  so the Phase 6 AI swap changes nothing else.
-- Database access goes through `database.py` — no raw SQL scattered in bots.
-- Fail loudly on missing config; never silently default a token.
-- Keep functions small and testable.
-
-## Behaviour constraints (important)
-
-- Community bots post **1 message every 2–5 minutes max**, with jitter. Never
-  faster — Telegram will flag spam.
-- Bots must ignore their own messages and must not reply to bot messages
-  endlessly. Enforce cooldowns and a reply-depth limit (Phase 5).
-- No spammy links, no repetitive text.
-
-## Trading-content safety — non-negotiable
-
-This is a community-simulation project, not a financial tool. Bot content must
-stay **general discussion only**. Do NOT generate, and do NOT write code that
-generates:
-
-- Buy/sell signals, price targets, or anything framed as financial advice
-- Fake trade results, fabricated P&L, or pump-and-dump style hype
-- Promises or predictions of returns
-- Impersonation of real, named traders or analysts
-
-When you reach Phase 6, bake these limits into the AI system prompts. If a
-requested feature would make the bots deceive real users about money, flag it
-instead of building it.
-
-## When unsure
-
-Ask before: changing the stack, restructuring folders, adding dependencies, or
-building beyond the current phase. A short question beats a wrong rebuild.
+## How to work
+- Work one phase from `PLAN.md` at a time; tick off its checkboxes when a task is done.
+- Write or update tests for any change to `src/lib/`.
+- Run tests and `cargo check` before saying a task is finished.
+- Keep commits small, one task per commit.
