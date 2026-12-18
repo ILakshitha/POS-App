@@ -1,4 +1,5 @@
 mod auth;
+mod backup;
 mod db;
 mod money;
 mod printer;
@@ -58,6 +59,39 @@ pub(crate) async fn test_db_with_shift() -> sqlx::Pool<sqlx::Sqlite> {
     pool
 }
 
+/// True when the release signing key and an update address are in tauri.conf.json.
+fn updater_configured(config: &tauri::Config) -> bool {
+    let Some(updater) = config.plugins.0.get("updater") else { return false };
+    let has_key = updater.get("pubkey").and_then(|k| k.as_str()).is_some_and(|k| !k.trim().is_empty());
+    let has_endpoint = updater.get("endpoints").and_then(|e| e.as_array()).is_some_and(|e| !e.is_empty());
+    has_key && has_endpoint
+}
+
+/// Whether "Check for updates" can work in this build.
+#[tauri::command]
+fn updates_enabled(app: tauri::AppHandle) -> bool {
+    cfg!(desktop) && updater_configured(app.config())
+}
+
+#[cfg(test)]
+mod updater_tests {
+    use super::updater_configured;
+
+    fn config(plugins: serde_json::Value) -> tauri::Config {
+        let mut c: tauri::Config = serde_json::from_value(serde_json::json!({ "identifier": "com.example.test" })).unwrap();
+        c.plugins = serde_json::from_value(plugins).unwrap();
+        c
+    }
+
+    #[test]
+    fn updater_needs_a_key_and_an_endpoint() {
+        assert!(!updater_configured(&config(serde_json::json!({}))));
+        assert!(!updater_configured(&config(serde_json::json!({ "updater": { "pubkey": "", "endpoints": ["https://x/latest.json"] } }))));
+        assert!(!updater_configured(&config(serde_json::json!({ "updater": { "pubkey": "KEY", "endpoints": [] } }))));
+        assert!(updater_configured(&config(serde_json::json!({ "updater": { "pubkey": "KEY", "endpoints": ["https://x/latest.json"] } }))));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -67,6 +101,17 @@ pub fn run() {
                 .add_migrations(DB_URL, migrations())
                 .build(),
         )
+        .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            // The updater refuses to start without a signing key, so it is only
+            // switched on once plugins.updater.pubkey is set (see RELEASING.md).
+            #[cfg(desktop)]
+            if updater_configured(app.config()) {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
+            backup::start_daily_backups(app.handle().clone());
+            Ok(())
+        })
         .manage(auth::Session::default())
         .manage(printer::DrawerGuard::default())
         .invoke_handler(tauri::generate_handler![
@@ -85,6 +130,11 @@ pub fn run() {
             refunds::refund_sale,
             reports::profit_report,
             reports::save_csv,
+            backup::list_backups,
+            backup::backup_now,
+            backup::set_backup_dir,
+            backup::restore_backup,
+            updates_enabled,
             stock::create_product,
             stock::update_product,
             stock::adjust_stock,

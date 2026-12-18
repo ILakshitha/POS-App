@@ -125,11 +125,11 @@ Each phase ends with something that runs. Work through the phases in order and t
 
 ### Phase 6: Packaging and safety (week 9)
 
-- [ ] Automatic daily backup of the database file, keeping the last 30 copies
-- [ ] Manual backup and restore from the Settings page
-- [ ] App icon, name and version in `tauri.conf.json`
-- [ ] GitHub Actions workflow that builds the Windows `.exe` (NSIS) installer
-- [ ] Tauri updater so new versions install themselves
+- [x] Automatic daily backup of the database file, keeping the last 30 copies
+- [x] Manual backup and restore from the Settings page
+- [x] App icon, name and version in `tauri.conf.json`
+- [x] GitHub Actions workflow that builds the Windows `.exe` (NSIS) installer (not run yet: needs a GitHub repo)
+- [ ] Tauri updater so new versions install themselves (code is in; needs a signing key and the repo URL, see `RELEASING.md`)
 
 **Done when:** an installer from GitHub installs and runs on a Windows PC.
 

@@ -8,6 +8,8 @@ import { isWindows, useSaveSettings, useSettings } from "@/hooks/useSettings";
 import { openCashDrawer, printTestPage } from "@/lib/printing";
 import { settingsToForm, validateSettings, type SettingsErrors, type SettingsForm } from "@/lib/settings";
 import { cn } from "@/lib/utils";
+import BackupSection from "@/components/settings/BackupSection";
+import UpdatesSection from "@/components/settings/UpdatesSection";
 
 type Status = { tone: "ok" | "error"; text: string } | null;
 
@@ -86,105 +88,110 @@ export default function SettingsPage() {
         : "The printer device. Leave empty for /dev/usb/lp0.";
 
   return (
-    <form onSubmit={submit} noValidate className="max-w-3xl space-y-6 pb-10">
-      <div className="flex items-center gap-4">
-        <h1 className="text-2xl font-semibold">Settings</h1>
-        <p
-          role="status"
-          className={cn("ml-auto text-sm", status?.tone === "error" ? "text-destructive" : "text-green-700")}
-        >
-          {status?.text}
-        </p>
-        <Button type="submit" className="h-11 px-6 text-base" disabled={save.isPending}>
-          {save.isPending ? "Saving…" : "Save"}
-        </Button>
-      </div>
+    <div className="max-w-3xl space-y-6 pb-10">
+      <form onSubmit={submit} noValidate className="space-y-6">
+        <div className="flex items-center gap-4">
+          <h1 className="text-2xl font-semibold">Settings</h1>
+          <p
+            role="status"
+            className={cn("ml-auto text-sm", status?.tone === "error" ? "text-destructive" : "text-green-700")}
+          >
+            {status?.text}
+          </p>
+          <Button type="submit" className="h-11 px-6 text-base" disabled={save.isPending}>
+            {save.isPending ? "Saving…" : "Save"}
+          </Button>
+        </div>
 
-      <Section title="Shop" description="Printed at the top and bottom of every receipt.">
-        <FormField id="st-name" label="Shop name" error={errors.shopName}>
-          <Input id="st-name" value={form.shopName} onChange={text("shopName")} className={touchInput} aria-invalid={errors.shopName ? true : undefined} />
-        </FormField>
-        <FormField id="st-phone" label="Phone">
-          <Input id="st-phone" value={form.shopPhone} onChange={text("shopPhone")} className={touchInput} inputMode="tel" />
-        </FormField>
-        <FormField id="st-address" label="Address" hint="One line per receipt line" className="col-span-2">
-          <Textarea id="st-address" rows={2} value={form.shopAddress} onChange={text("shopAddress")} className="text-base md:text-base" />
-        </FormField>
-        <FormField id="st-footer" label="Receipt footer" className="col-span-2">
-          <Textarea id="st-footer" rows={2} value={form.receiptFooter} onChange={text("receiptFooter")} className="text-base md:text-base" />
-        </FormField>
-        <FormField id="st-tax" label="Tax rate (%)" hint="Added on top of prices. 0 for no tax." error={errors.taxRate}>
-          <Input
-            id="st-tax"
-            inputMode="decimal"
-            value={form.taxRate}
-            onChange={text("taxRate")}
-            className={`${touchInput} text-right`}
-            aria-invalid={errors.taxRate ? true : undefined}
-          />
-        </FormField>
-      </Section>
+        <Section title="Shop" description="Printed at the top and bottom of every receipt.">
+          <FormField id="st-name" label="Shop name" error={errors.shopName}>
+            <Input id="st-name" value={form.shopName} onChange={text("shopName")} className={touchInput} aria-invalid={errors.shopName ? true : undefined} />
+          </FormField>
+          <FormField id="st-phone" label="Phone">
+            <Input id="st-phone" value={form.shopPhone} onChange={text("shopPhone")} className={touchInput} inputMode="tel" />
+          </FormField>
+          <FormField id="st-address" label="Address" hint="One line per receipt line" className="col-span-2">
+            <Textarea id="st-address" rows={2} value={form.shopAddress} onChange={text("shopAddress")} className="text-base md:text-base" />
+          </FormField>
+          <FormField id="st-footer" label="Receipt footer" className="col-span-2">
+            <Textarea id="st-footer" rows={2} value={form.receiptFooter} onChange={text("receiptFooter")} className="text-base md:text-base" />
+          </FormField>
+          <FormField id="st-tax" label="Tax rate (%)" hint="Added on top of prices. 0 for no tax." error={errors.taxRate}>
+            <Input
+              id="st-tax"
+              inputMode="decimal"
+              value={form.taxRate}
+              onChange={text("taxRate")}
+              className={`${touchInput} text-right`}
+              aria-invalid={errors.taxRate ? true : undefined}
+            />
+          </FormField>
+        </Section>
 
-      <Section title="Receipt printer" description="An 80 mm or 58 mm ESC/POS thermal printer.">
-        <fieldset className="col-span-2">
-          <legend className="mb-1.5 text-sm font-medium">Connection</legend>
-          <div className="grid grid-cols-2 gap-2">
-            <Choice active={form.printerType === "usb"} onClick={() => set("printerType", "usb")}>
-              USB {isWindows ? "(Windows printer)" : "(device)"}
-            </Choice>
-            <Choice active={form.printerType === "network"} onClick={() => set("printerType", "network")}>
-              Network (LAN)
-            </Choice>
-          </div>
-        </fieldset>
-        <FormField
-          id="st-address-printer"
-          label={form.printerType === "network" ? "IP address" : isWindows ? "Printer name" : "Device path"}
-          hint={addressHint}
-          error={errors.printerAddress}
-          className="col-span-2"
-        >
-          <Input
+        <Section title="Receipt printer" description="An 80 mm or 58 mm ESC/POS thermal printer.">
+          <fieldset className="col-span-2">
+            <legend className="mb-1.5 text-sm font-medium">Connection</legend>
+            <div className="grid grid-cols-2 gap-2">
+              <Choice active={form.printerType === "usb"} onClick={() => set("printerType", "usb")}>
+                USB {isWindows ? "(Windows printer)" : "(device)"}
+              </Choice>
+              <Choice active={form.printerType === "network"} onClick={() => set("printerType", "network")}>
+                Network (LAN)
+              </Choice>
+            </div>
+          </fieldset>
+          <FormField
             id="st-address-printer"
-            value={form.printerAddress}
-            onChange={text("printerAddress")}
-            placeholder={form.printerType === "network" ? "192.168.1.50" : isWindows ? "EPSON TM-T82 Receipt" : "/dev/usb/lp0"}
-            className={touchInput}
-            autoComplete="off"
-            aria-invalid={errors.printerAddress ? true : undefined}
-          />
-        </FormField>
-        <fieldset>
-          <legend className="mb-1.5 text-sm font-medium">Paper width</legend>
-          <div className="grid grid-cols-2 gap-2">
-            <Choice active={form.paperWidth === "80"} onClick={() => set("paperWidth", "80")}>
-              80 mm
-            </Choice>
-            <Choice active={form.paperWidth === "58"} onClick={() => set("paperWidth", "58")}>
-              58 mm
-            </Choice>
+            label={form.printerType === "network" ? "IP address" : isWindows ? "Printer name" : "Device path"}
+            hint={addressHint}
+            error={errors.printerAddress}
+            className="col-span-2"
+          >
+            <Input
+              id="st-address-printer"
+              value={form.printerAddress}
+              onChange={text("printerAddress")}
+              placeholder={form.printerType === "network" ? "192.168.1.50" : isWindows ? "EPSON TM-T82 Receipt" : "/dev/usb/lp0"}
+              className={touchInput}
+              autoComplete="off"
+              aria-invalid={errors.printerAddress ? true : undefined}
+            />
+          </FormField>
+          <fieldset>
+            <legend className="mb-1.5 text-sm font-medium">Paper width</legend>
+            <div className="grid grid-cols-2 gap-2">
+              <Choice active={form.paperWidth === "80"} onClick={() => set("paperWidth", "80")}>
+                80 mm
+              </Choice>
+              <Choice active={form.paperWidth === "58"} onClick={() => set("paperWidth", "58")}>
+                58 mm
+              </Choice>
+            </div>
+          </fieldset>
+          <div className="space-y-1">
+            <Check checked={form.autoPrint} onChange={(v) => set("autoPrint", v)}>
+              Print a receipt after every sale
+            </Check>
+            <Check checked={form.cashDrawerKick} onChange={(v) => set("cashDrawerKick", v)}>
+              Open the cash drawer for cash sales
+            </Check>
           </div>
-        </fieldset>
-        <div className="space-y-1">
-          <Check checked={form.autoPrint} onChange={(v) => set("autoPrint", v)}>
-            Print a receipt after every sale
-          </Check>
-          <Check checked={form.cashDrawerKick} onChange={(v) => set("cashDrawerKick", v)}>
-            Open the cash drawer for cash sales
-          </Check>
-        </div>
-        <div className="col-span-2 flex flex-wrap gap-2 pt-1">
-          <Button type="button" variant="outline" className="h-12 px-5 text-base" disabled={busy !== null} onClick={() => tryPrinter("test")}>
-            <Printer /> {busy === "test" ? "Printing…" : "Test print"}
-          </Button>
-          <Button type="button" variant="outline" className="h-12 px-5 text-base" disabled={busy !== null} onClick={() => tryPrinter("drawer")}>
-            <Unplug /> {busy === "drawer" ? "Opening…" : "Open drawer"}
-          </Button>
-          <p className="basis-full text-xs text-muted-foreground">Both save the settings first.</p>
-          {printerStatus && <StatusBox status={printerStatus} />}
-        </div>
-      </Section>
-    </form>
+          <div className="col-span-2 flex flex-wrap gap-2 pt-1">
+            <Button type="button" variant="outline" className="h-12 px-5 text-base" disabled={busy !== null} onClick={() => tryPrinter("test")}>
+              <Printer /> {busy === "test" ? "Printing…" : "Test print"}
+            </Button>
+            <Button type="button" variant="outline" className="h-12 px-5 text-base" disabled={busy !== null} onClick={() => tryPrinter("drawer")}>
+              <Unplug /> {busy === "drawer" ? "Opening…" : "Open drawer"}
+            </Button>
+            <p className="basis-full text-xs text-muted-foreground">Both save the settings first.</p>
+            {printerStatus && <StatusBox status={printerStatus} />}
+          </div>
+        </Section>
+      </form>
+      {/* Outside the form: its buttons must not submit the settings. The Settings page is admin only. */}
+      <BackupSection />
+      <UpdatesSection />
+    </div>
   );
 }
 

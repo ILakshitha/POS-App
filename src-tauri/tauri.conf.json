@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "pos-app",
-  "version": "0.1.0",
+  "productName": "POS",
+  "version": "../package.json",
   "identifier": "com.ishan.pos-app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,9 +12,14 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "POS",
-        "width": 1280,
-        "height": 720
+        "width": 1366,
+        "height": 768,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "maximized": true,
+        "center": true
       }
     ],
     "security": {
@@ -23,13 +28,32 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis",
+      "deb",
+      "appimage"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "publisher": "POS",
+    "shortDescription": "Point of sale",
+    "longDescription": "Offline point-of-sale app for a small shop: sales, stock, receipts, shifts and reports.",
+    "category": "Business",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "English"
+        ]
+      },
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      }
+    }
   }
 }
