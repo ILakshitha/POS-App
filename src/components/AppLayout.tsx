@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router";
 import {
   BarChart3,
+  BookUser,
   Clock,
+  Gauge,
   LogOut,
   Package,
   ReceiptText,
@@ -18,8 +20,10 @@ import { useAuthStore, useCurrentUser } from "@/stores/authStore";
 
 const NAV: { to: string; label: string; icon: LucideIcon; permission?: Permission }[] = [
   { to: "/sales", label: "Sales", icon: ShoppingCart },
+  { to: "/today", label: "Today", icon: Gauge },
   { to: "/products", label: "Products", icon: Package },
   { to: "/history", label: "History", icon: ReceiptText },
+  { to: "/credit", label: "Credit", icon: BookUser },
   { to: "/shift", label: "Shift", icon: Clock },
   { to: "/reports", label: "Reports", icon: BarChart3 },
   { to: "/users", label: "Users", icon: Users, permission: "manageUsers" },
@@ -51,7 +55,7 @@ export default function AppLayout() {
   return (
     <div className="flex h-screen bg-background text-foreground">
       <aside className="flex w-24 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
-        <div className="py-4 text-center text-lg font-bold">POS</div>
+        <div className="py-3 text-center text-lg font-bold">POS</div>
         <nav className="flex flex-1 flex-col gap-1 px-2">
           {NAV.filter((n) => !n.permission || can(user, n.permission)).map(({ to, label, icon: Icon }) => (
             <NavLink
@@ -59,7 +63,7 @@ export default function AppLayout() {
               to={to}
               className={({ isActive }) =>
                 cn(
-                  "flex h-16 flex-col items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors",
+                  "flex h-14 flex-col items-center justify-center gap-0.5 rounded-lg text-xs font-medium transition-colors",
                   isActive
                     ? "bg-sidebar-primary text-sidebar-primary-foreground"
                     : "active:bg-sidebar-accent hover:bg-sidebar-accent",
@@ -79,13 +83,13 @@ export default function AppLayout() {
           <button
             type="button"
             onClick={signOut}
-            className="mt-1 flex h-14 w-full flex-col items-center justify-center gap-1 rounded-lg text-xs font-medium active:bg-sidebar-accent hover:bg-sidebar-accent"
+            className="mt-1 flex h-12 w-full flex-col items-center justify-center gap-1 rounded-lg text-xs font-medium active:bg-sidebar-accent hover:bg-sidebar-accent"
           >
             <LogOut className="size-5" />
             Log out
           </button>
         </div>
-        <div className="px-2 pb-3 text-center text-xs text-muted-foreground">
+        <div className="px-2 pb-2 text-center text-xs text-muted-foreground">
           DB{" "}
           {db.status === "loading" && "opening…"}
           {db.status === "ready" && <span className="text-green-700">ready</span>}

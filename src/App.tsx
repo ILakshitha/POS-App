@@ -8,6 +8,8 @@ import ReportsPage from "@/pages/ReportsPage";
 import SettingsPage from "@/pages/SettingsPage";
 import ShiftPage from "@/pages/ShiftPage";
 import HistoryPage from "@/pages/HistoryPage";
+import TodayPage from "@/pages/TodayPage";
+import CreditPage from "@/pages/CreditPage";
 import UsersPage from "@/pages/UsersPage";
 import LoginPage from "@/pages/LoginPage";
 import SetupPage from "@/pages/SetupPage";
@@ -27,7 +29,9 @@ const router = createHashRouter([
     children: [
       { index: true, element: <Navigate to="/sales" replace /> },
       { path: "sales", element: <SalesPage /> },
+      { path: "today", element: <TodayPage /> },
       { path: "products", element: <ProductsPage /> },
+      { path: "credit", element: <CreditPage /> },
       { path: "shift", element: <ShiftPage /> },
       { path: "history", element: <HistoryPage /> },
       { path: "reports", element: <ReportsPage /> },

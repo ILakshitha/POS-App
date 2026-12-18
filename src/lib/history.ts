@@ -31,11 +31,14 @@ export type SaleItemRow = {
 
 export type PaymentRow = { method: string; amount: number; change_given: number; reference: string | null };
 
+/** "credit" takes the refund off the customer's account (only for sales on credit). */
+export type RefundMethod = "cash" | "card" | "credit";
+
 export type RefundRow = {
   id: number;
   created_at: string;
   user_name: string;
-  method: "cash" | "card";
+  method: RefundMethod;
   amount: number;
   tax_amount: number;
   reason: string | null;
@@ -55,6 +58,8 @@ export type SaleDetail = {
   voided_at: string | null;
   voided_by_name: string | null;
   void_reason: string | null;
+  /** The account the sale is on, if any. */
+  customer_name: string | null;
   items: SaleItemRow[];
   payments: PaymentRow[];
   refunds: RefundRow[];
@@ -99,8 +104,10 @@ export async function getSaleDetail(id: number): Promise<SaleDetail> {
   const db = await getDb();
   const [sale] = await db.select<Omit<SaleDetail, "items" | "payments" | "refunds">[]>(
     `SELECT s.id, s.invoice_no, s.created_at, u.name AS cashier, s.shift_id, s.subtotal, s.discount_total,
-            s.tax_total, s.grand_total, s.status, s.voided_at, v.name AS voided_by_name, s.void_reason
+            s.tax_total, s.grand_total, s.status, s.voided_at, v.name AS voided_by_name, s.void_reason,
+            c.name AS customer_name
      FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN users v ON v.id = s.voided_by
+     LEFT JOIN customers c ON c.id = s.customer_id
      WHERE s.id = $1`,
     [id],
   );
@@ -142,6 +149,13 @@ export function cashKept(payments: PaymentRow[]): number {
   return payments.reduce((sum, p) => sum + (p.method === "cash" ? p.amount - p.change_given : 0), 0);
 }
 
+/** The ways a sale's refund can be given, the usual one first. */
+export function refundMethods(payments: PaymentRow[]): RefundMethod[] {
+  if (payments.some((p) => p.method === "credit")) return ["credit", "cash", "card"];
+  if (payments.length > 0 && payments.every((p) => p.method === "card")) return ["card", "cash"];
+  return ["cash", "card"];
+}
+
 export function voidSale(saleId: number, reason: string): Promise<void> {
   return invoke("void_sale", { saleId, reason });
 }
@@ -151,7 +165,7 @@ export type RefundResult = { refundId: number; amount: number; saleStatus: SaleS
 export function refundSale(args: {
   saleId: number;
   items: { saleItemId: number; qty: number }[];
-  method: "cash" | "card";
+  method: RefundMethod;
   reason: string;
   expectedAmount: number;
 }): Promise<RefundResult> {

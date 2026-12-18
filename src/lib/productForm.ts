@@ -10,6 +10,7 @@ export type ProductFormValues = {
   costPrice: string;
   sellPrice: string;
   lowStockAt: string;
+  supplier: string;
   openingStock: string; // only used when creating a product
 };
 
@@ -20,6 +21,7 @@ export type ProductInput = {
   costPrice: number; // cents
   sellPrice: number; // cents
   lowStockAt: number;
+  supplier: string | null;
 };
 
 export type NewProductInput = ProductInput & { openingStock: number };
@@ -35,6 +37,7 @@ export const EMPTY_PRODUCT_FORM: ProductFormValues = {
   costPrice: "",
   sellPrice: "",
   lowStockAt: "5",
+  supplier: "",
   openingStock: "0",
 };
 
@@ -45,6 +48,7 @@ export function productToFormValues(p: {
   cost_price: number;
   sell_price: number;
   low_stock_at: number;
+  supplier: string | null;
 }): ProductFormValues {
   return {
     barcode: p.barcode ?? "",
@@ -53,6 +57,7 @@ export function productToFormValues(p: {
     costPrice: formatAmount(p.cost_price),
     sellPrice: formatAmount(p.sell_price),
     lowStockAt: String(p.low_stock_at),
+    supplier: p.supplier ?? "",
     openingStock: "0",
   };
 }
@@ -87,6 +92,9 @@ export function validateProduct(values: ProductFormValues): ProductValidation<Pr
   const lowStockAt = parseWholeNumber(values.lowStockAt);
   if (lowStockAt === null) errors.lowStockAt = "Enter a whole number of 0 or more.";
 
+  const supplier = values.supplier.trim().replace(/\s+/g, " ");
+  if (supplier.length > 80) errors.supplier = "Use a shorter supplier name.";
+
   if (Object.keys(errors).length > 0) return { ok: false, errors };
 
   return {
@@ -98,6 +106,7 @@ export function validateProduct(values: ProductFormValues): ProductValidation<Pr
       costPrice: costPrice as number,
       sellPrice: sellPrice as number,
       lowStockAt: lowStockAt as number,
+      supplier: supplier === "" ? null : supplier,
     },
   };
 }

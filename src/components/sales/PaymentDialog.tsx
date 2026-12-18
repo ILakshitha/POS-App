@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Banknote, CreditCard, Split } from "lucide-react";
+import { Banknote, BookUser, CreditCard, Split } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -8,6 +8,8 @@ import { ErrorBox, touchInput } from "@/components/FormField";
 import { buildPayments, quickCashAmounts, summarisePayments, type Payment, type PaymentMode } from "@/lib/cart";
 import { formatAmount, formatMoney, parseMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
+import { CustomerPicker } from "@/components/credit/CustomerPicker";
+import type { Customer } from "@/lib/credit";
 
 type Mode = PaymentMode;
 type Field = "cash" | "card";
@@ -16,6 +18,7 @@ const MODES: { mode: Mode; label: string; icon: typeof Banknote }[] = [
   { mode: "cash", label: "Cash", icon: Banknote },
   { mode: "card", label: "Card", icon: CreditCard },
   { mode: "split", label: "Split", icon: Split },
+  { mode: "credit", label: "Credit", icon: BookUser },
 ];
 
 export function PaymentDialog({
@@ -33,16 +36,19 @@ export function PaymentDialog({
   saving: boolean;
   error: string | null;
   onCancel: () => void;
-  onComplete: (payments: Payment[]) => void;
+  /** `customerId` is set for a sale on credit. */
+  onComplete: (payments: Payment[], customerId: number | null) => void;
 }) {
   const [mode, setMode] = useState<Mode>("cash");
   const [cashText, setCashText] = useState("");
   const [cardText, setCardText] = useState("");
   const [cardRef, setCardRef] = useState("");
   const [field, setField] = useState<Field>("cash");
+  const [customer, setCustomer] = useState<Customer | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setCustomer(null);
     setMode("cash");
     setCashText("");
     setCardText("");
@@ -57,11 +63,13 @@ export function PaymentDialog({
   const cashDue = Math.max(total - cardAmount, 0);
   const badCash = cashText !== "" && (parseMoney(cashText) ?? -1) < 0;
   const badCard = mode === "split" && cardText !== "" && (parseMoney(cardText) ?? -1) < 0;
-  const canComplete = summary.canComplete && !badCash && !badCard && !saving;
+  const isCredit = mode === "credit";
+  const onAccount = payments.filter((p) => p.method === "credit").reduce((t, p) => t + p.amount, 0);
+  const canComplete = summary.canComplete && !badCash && !badCard && !saving && (!isCredit || customer !== null);
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (canComplete) onComplete(payments);
+    if (canComplete) onComplete(payments, isCredit ? (customer?.id ?? null) : null);
   }
 
   const numpadValue = field === "card" ? cardText : cashText;
@@ -79,7 +87,7 @@ export function PaymentDialog({
 
         <form onSubmit={submit} className="grid grid-cols-2 gap-5">
           <div className="space-y-4">
-            <div role="radiogroup" aria-label="Payment method" className="grid grid-cols-3 gap-2">
+            <div role="radiogroup" aria-label="Payment method" className="grid grid-cols-4 gap-2">
               {MODES.map(({ mode: m, label, icon: Icon }) => (
                 <button
                   key={m}
@@ -100,7 +108,9 @@ export function PaymentDialog({
               ))}
             </div>
 
-            {mode !== "cash" && (
+            {isCredit && <CustomerPicker selected={customer} onSelect={setCustomer} currency={currency} />}
+
+            {(mode === "card" || mode === "split") && (
               <div className="space-y-2">
                 {mode === "split" && (
                   <AmountField
@@ -129,15 +139,15 @@ export function PaymentDialog({
             {mode !== "card" && (
               <div className="space-y-2">
                 <AmountField
-                  label="Cash received"
+                  label={isCredit ? "Paid now in cash (optional)" : "Cash received"}
                   value={cashText}
                   onChange={setCashText}
                   active={field === "cash"}
                   onFocus={() => setField("cash")}
                   invalid={badCash}
-                  autoFocus
+                  autoFocus={!isCredit}
                 />
-                <div className="grid grid-cols-4 gap-2">
+                <div className={cn("grid grid-cols-4 gap-2", isCredit && "hidden")}>
                   {quickCashAmounts(cashDue).map((amount) => (
                     <button
                       key={amount}
@@ -157,10 +167,15 @@ export function PaymentDialog({
 
             <dl className="space-y-1 rounded-lg bg-muted p-3 text-lg tabular-nums">
               <div className="flex justify-between">
-                <dt>Paid</dt>
-                <dd>{money(summary.paid)}</dd>
+                <dt>{isCredit ? "Paid now" : "Paid"}</dt>
+                <dd>{money(summary.paid - onAccount)}</dd>
               </div>
-              {summary.remaining > 0 ? (
+              {isCredit ? (
+                <div className="flex justify-between text-2xl font-bold">
+                  <dt>On account</dt>
+                  <dd>{money(onAccount)}</dd>
+                </div>
+              ) : summary.remaining > 0 ? (
                 <div className="flex justify-between font-semibold text-destructive">
                   <dt>Still to pay</dt>
                   <dd>{money(summary.remaining)}</dd>
@@ -173,6 +188,7 @@ export function PaymentDialog({
               )}
             </dl>
             {summary.error && <ErrorBox>{summary.error}</ErrorBox>}
+            {isCredit && !customer && <p className="text-sm text-muted-foreground">Choose the customer whose account this goes on.</p>}
           </div>
 
           <div className="flex flex-col gap-3">

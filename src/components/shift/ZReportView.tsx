@@ -27,6 +27,7 @@ export function ZReportView({ z, currency }: { z: ShiftSummary; currency: string
         <Section title="Cash drawer">
           <Row label="Opening cash" value={money(z.openingCash)} />
           <Row label="Cash sales" value={money(z.cashSales)} />
+          {z.accountCashReceived > 0 && <Row label="Paid on accounts" value={money(z.accountCashReceived)} />}
           {z.cashRefunds > 0 && <Row label="Cash refunds" value={`−${money(z.cashRefunds)}`} />}
           <Row label="Expected" value={money(z.expectedCash)} strong />
           {z.countedCash !== null && <Row label="Counted" value={money(z.countedCash)} strong />}
@@ -37,9 +38,11 @@ export function ZReportView({ z, currency }: { z: ShiftSummary; currency: string
           {z.tax > 0 && <Row label="Tax" value={money(z.tax)} />}
           <Row label="Total sales" value={money(z.totalSales)} strong />
           <Row label="Card" value={money(z.cardSales)} />
+          {z.creditSales > 0 && <Row label="On account" value={money(z.creditSales)} />}
+          {z.accountCardReceived > 0 && <Row label="Paid on accounts by card" value={money(z.accountCardReceived)} />}
           {z.voidCount > 0 && <Row label="Voided sales" value={String(z.voidCount)} />}
           {z.refundCount > 0 && (
-            <Row label={`Refunds (${z.refundCount})`} value={`−${money(z.cashRefunds + z.cardRefunds)}`} />
+            <Row label={`Refunds (${z.refundCount})`} value={`−${money(z.cashRefunds + z.cardRefunds + z.creditRefunds)}`} />
           )}
         </Section>
       </div>

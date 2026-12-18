@@ -326,6 +326,27 @@ describe("parseCartJson", () => {
   });
 });
 
+describe("credit payments", () => {
+  it("puts the rest of the bill on the account", () => {
+    const typed = { cash: "", card: "", reference: "" };
+    expect(buildPayments("credit", 10000, typed)).toEqual([{ method: "credit", amount: 10000 }]);
+    expect(buildPayments("credit", 10000, { ...typed, cash: "30" })).toEqual([
+      { method: "cash", amount: 3000 },
+      { method: "credit", amount: 7000 },
+    ]);
+    // Paying it all now gives no change in credit mode: the cash is capped at the bill.
+    expect(buildPayments("credit", 10000, { ...typed, cash: "500" })).toEqual([{ method: "cash", amount: 10000 }]);
+  });
+
+  it("counts credit like card: no change, not more than the bill", () => {
+    expect(summarisePayments(10000, [{ method: "cash", amount: 3000 }, { method: "credit", amount: 7000 }])).toMatchObject({
+      canComplete: true,
+      change: 0,
+    });
+    expect(summarisePayments(10000, [{ method: "credit", amount: 12000 }]).error).toMatch(/credit payments cannot be more/);
+  });
+});
+
 describe("buildPayments", () => {
   const typed = { cash: "", card: "", reference: "" };
 

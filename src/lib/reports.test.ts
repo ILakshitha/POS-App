@@ -47,7 +47,7 @@ describe("dates", () => {
 
 describe("sales by day", () => {
   const sales = [
-    { day: "2026-12-02", sale_count: 1, sales: 5000, cash: 5000, card: 0 },
+    { day: "2026-12-02", sale_count: 1, sales: 5000, cash: 2000, card: 0, credit: 3000 },
     { day: "2026-12-01", sale_count: 2, sales: 12000, cash: 7000, card: 5000 },
   ];
   const refunds = [
@@ -57,9 +57,9 @@ describe("sales by day", () => {
 
   it("merges sales and refunds by day, oldest first", () => {
     expect(mergeSalesDays(sales, refunds)).toEqual([
-      { day: "2026-12-01", saleCount: 2, sales: 12000, cash: 7000, card: 5000, refunds: 0, net: 12000 },
-      { day: "2026-12-02", saleCount: 1, sales: 5000, cash: 5000, card: 0, refunds: 1000, net: 4000 },
-      { day: "2026-12-03", saleCount: 0, sales: 0, cash: 0, card: 0, refunds: 500, net: -500 },
+      { day: "2026-12-01", saleCount: 2, sales: 12000, cash: 7000, card: 5000, credit: 0, refunds: 0, net: 12000 },
+      { day: "2026-12-02", saleCount: 1, sales: 5000, cash: 2000, card: 0, credit: 3000, refunds: 1000, net: 4000 },
+      { day: "2026-12-03", saleCount: 0, sales: 0, cash: 0, card: 0, credit: 0, refunds: 500, net: -500 },
     ]);
   });
 
@@ -68,8 +68,9 @@ describe("sales by day", () => {
       day: "Total",
       saleCount: 3,
       sales: 17000,
-      cash: 12000,
+      cash: 9000,
       card: 5000,
+      credit: 3000,
       refunds: 1500,
       net: 15500,
     });
@@ -78,9 +79,9 @@ describe("sales by day", () => {
 
   it("exports CSV rows with a total line and plain amounts", () => {
     const rows = salesCsvRows(mergeSalesDays(sales, []));
-    expect(rows[0]).toEqual(["Date", "Sales", "Sales total", "Cash", "Card", "Refunds", "Net"]);
-    expect(rows[1]).toEqual(["2026-12-01", "2", "120.00", "70.00", "50.00", "0.00", "120.00"]);
-    expect(rows[rows.length - 1]).toEqual(["Total", "3", "170.00", "120.00", "50.00", "0.00", "170.00"]);
+    expect(rows[0]).toEqual(["Date", "Sales", "Sales total", "Cash", "Card", "On account", "Refunds", "Net"]);
+    expect(rows[1]).toEqual(["2026-12-01", "2", "120.00", "70.00", "50.00", "0.00", "0.00", "120.00"]);
+    expect(rows[rows.length - 1]).toEqual(["Total", "3", "170.00", "90.00", "50.00", "30.00", "0.00", "170.00"]);
   });
 });
 

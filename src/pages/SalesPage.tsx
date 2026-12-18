@@ -123,7 +123,7 @@ export default function SalesPage() {
     setPaying(true);
   }
 
-  async function finishSale(payments: Payment[]) {
+  async function finishSale(payments: Payment[], customerId: number | null) {
     setSaving(true);
     setSaveError(null);
     try {
@@ -132,12 +132,14 @@ export default function SalesPage() {
         cart,
         payments,
         expectedTotal: totals.grandTotal,
+        customerId,
       });
       clear();
       setPaying(false);
       setCompleted(result);
       setPrint({ status: "idle", printed: false });
       void queryClient.invalidateQueries({ queryKey: ["products"] });
+      if (customerId !== null) void queryClient.invalidateQueries({ queryKey: ["customers"] });
       if (autoPrint) void printSale(result.saleId, false);
     } catch (err) {
       setSaveError(String(err));

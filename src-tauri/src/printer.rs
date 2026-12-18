@@ -174,6 +174,13 @@ pub async fn load_receipt(pool: &Pool<Sqlite>, sale_id: i64, shop: Shop) -> Resu
     .map_err(db_error)?;
     let (invoice_no, created_at, cashier, subtotal, bill_discount, tax_total, grand_total, status) =
         sale.ok_or("That sale does not exist.")?;
+    let customer: Option<String> = sqlx::query_scalar(
+        "SELECT c.name FROM sales s JOIN customers c ON c.id = s.customer_id WHERE s.id = ?",
+    )
+    .bind(sale_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
 
     let items: Vec<(String, i64, i64, i64)> = sqlx::query_as(
         "SELECT product_name, qty, unit_price, line_discount FROM sale_items WHERE sale_id = ? ORDER BY id",
@@ -207,6 +214,7 @@ pub async fn load_receipt(pool: &Pool<Sqlite>, sale_id: i64, shop: Shop) -> Resu
             .into_iter()
             .map(|(method, amount, change_given, reference)| ReceiptPayment { method, amount, change_given, reference })
             .collect(),
+        customer,
         banner: match status.as_str() {
             "voided" => Some("VOID".into()),
             "refunded" => Some("REFUNDED".into()),
@@ -225,22 +233,69 @@ async fn send_blocking(target: Target, bytes: Vec<u8>) -> Result<(), String> {
 
 // ---------- Commands ----------
 
-/// The newest sale whose receipt has opened the drawer. Registered with `.manage()`.
-/// Printing a sale's receipt opens the drawer once at most, so printing it again
-/// cannot be used to open the drawer without a sale.
+/// The newest sale, and the newest account payment, whose slip has opened the
+/// drawer. Registered with `.manage()`. Each opens the drawer once at most, so
+/// printing it again cannot be used to open the drawer without taking money.
 #[derive(Default)]
-pub struct DrawerGuard(std::sync::Mutex<i64>);
+pub struct DrawerGuard(std::sync::Mutex<Claims>);
+
+#[derive(Default)]
+struct Claims {
+    /// (newest id, the newest before it): the second is put back if printing fails.
+    sale: (i64, i64),
+    payment: (i64, i64),
+}
+
+impl Claims {
+    fn get(&mut self, payment: bool) -> &mut (i64, i64) {
+        if payment {
+            &mut self.payment
+        } else {
+            &mut self.sale
+        }
+    }
+}
 
 impl DrawerGuard {
-    /// True, and remembered, if `sale_id` is newer than any sale that has opened the drawer.
-    fn claim(&self, sale_id: i64) -> bool {
-        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if sale_id > *last {
-            *last = sale_id;
+    fn lock(&self) -> std::sync::MutexGuard<'_, Claims> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// True, and remembered, if `id` is newer than any that has opened the drawer.
+    fn take(&self, payment: bool, id: i64) -> bool {
+        let mut claims = self.lock();
+        let slot = claims.get(payment);
+        if id > slot.0 {
+            *slot = (id, slot.0);
             true
         } else {
             false
         }
+    }
+
+    /// Gives the claim back when printing failed, so printing again can open the drawer.
+    fn give_back(&self, payment: bool, id: i64) {
+        let mut claims = self.lock();
+        let slot = claims.get(payment);
+        if slot.0 == id {
+            slot.0 = slot.1;
+        }
+    }
+
+    fn claim(&self, sale_id: i64) -> bool {
+        self.take(false, sale_id)
+    }
+
+    fn release(&self, sale_id: i64) {
+        self.give_back(false, sale_id)
+    }
+
+    fn claim_payment(&self, payment_id: i64) -> bool {
+        self.take(true, payment_id)
+    }
+
+    fn release_payment(&self, payment_id: i64) {
+        self.give_back(true, payment_id)
     }
 }
 
@@ -273,7 +328,65 @@ pub async fn print_receipt(
             .map_err(db_error)?;
         kick = sale_shift.is_some() && sale_shift == open_shift_id(&mut conn).await? && guard.claim(sale_id);
     }
-    send_blocking(target, receipt_job(&receipt, settings.columns, kick)).await
+    let sent = send_blocking(target, receipt_job(&receipt, settings.columns, kick)).await;
+    if sent.is_err() && kick {
+        guard.release(sale_id);
+    }
+    sent
+}
+
+/// Prints the slip for a payment on a customer's account. The first print of a
+/// cash payment taken in the open shift opens the drawer (if the setting allows).
+#[tauri::command]
+pub async fn print_account_payment(
+    db: State<'_, DbInstances>,
+    session: State<'_, Session>,
+    guard: State<'_, DrawerGuard>,
+    payment_id: i64,
+    reprint: bool,
+) -> Result<(), String> {
+    session.require_user()?;
+    let pool = pool(&db).await?;
+    let settings = load_settings(&pool).await?;
+    let target = settings.target?;
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    type Row = (i64, i64, String, String, i64, String, String);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT cp.customer_id, cp.amount, cp.method, cp.created_at, cp.shift_id, c.name, u.name
+         FROM credit_payments cp
+         JOIN customers c ON c.id = cp.customer_id
+         JOIN users u ON u.id = cp.user_id
+         WHERE cp.id = ?",
+    )
+    .bind(payment_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    let (customer_id, amount, method, created_at, shift_id, customer, cashier) = row.ok_or("That payment does not exist.")?;
+    let slip = receipt::AccountPaymentSlip {
+        payment_id,
+        customer,
+        amount,
+        method,
+        created_at,
+        cashier,
+        balance: crate::credit::balance(&mut conn, customer_id).await?,
+    };
+    let kick = !reprint
+        && slip.method == "cash"
+        && settings.drawer_on_cash
+        && open_shift_id(&mut conn).await? == Some(shift_id)
+        && guard.claim_payment(payment_id);
+    drop(conn);
+    let mut bytes = receipt::render_account_payment(&settings.shop, &slip, settings.columns, reprint);
+    if kick {
+        bytes.extend_from_slice(receipt::DRAWER_KICK);
+    }
+    let sent = send_blocking(target, bytes).await;
+    if sent.is_err() && kick {
+        guard.release_payment(payment_id);
+    }
+    sent
 }
 
 /// Prints the Z-report of a closed shift.
@@ -340,6 +453,20 @@ mod tests {
         assert!(!guard.claim(5));
         assert!(!guard.claim(3));
         assert!(guard.claim(6));
+
+        // A failed print gives the claim back, to the sale before it.
+        guard.release(6);
+        assert!(!guard.claim(5));
+        assert!(guard.claim(6));
+        // Releasing an older sale changes nothing.
+        guard.release(5);
+        assert!(!guard.claim(6));
+
+        // Account payments are counted on their own.
+        assert!(guard.claim_payment(1));
+        assert!(!guard.claim_payment(1));
+        guard.release_payment(1);
+        assert!(guard.claim_payment(1));
     }
 
     #[test]
@@ -404,6 +531,7 @@ mod tests {
                     lines: vec![SaleLineInput { product_id: id, qty: 2, unit_price: 12000, line_discount: 0 }],
                     bill_discount: 0,
                     payments: vec![PaymentInput { method: "cash".into(), amount: 25000, reference: None }],
+                    customer_id: None,
                     expected_total: 24000,
                 },
             )

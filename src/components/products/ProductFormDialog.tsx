@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -12,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { ErrorBox, FormField, touchInput, touchSelect } from "@/components/FormField";
 import { useCategories, useCreateProduct, useCurrency, useUpdateProduct } from "@/hooks/useCatalog";
-import type { Product } from "@/lib/catalog";
+import { listSuppliers, type Product } from "@/lib/catalog";
 import { formatAmount, parseMoney } from "@/lib/money";
 import {
   EMPTY_PRODUCT_FORM,
@@ -37,6 +38,7 @@ export function ProductFormDialog({
   const isNew = product === null;
   const currency = useCurrency();
   const { data: categories = [] } = useCategories();
+  const { data: suppliers = [] } = useQuery({ queryKey: ["suppliers"], queryFn: listSuppliers, enabled: open, staleTime: 0 });
   const create = useCreateProduct();
   const update = useUpdateProduct();
   const saving = create.isPending || update.isPending;
@@ -135,7 +137,7 @@ export function ProductFormDialog({
             />
           </FormField>
 
-          <FormField id="pf-categoryId" label="Category" error={errors.categoryId} className="col-span-2">
+          <FormField id="pf-categoryId" label="Category" error={errors.categoryId}>
             <NativeSelect id="pf-categoryId" value={values.categoryId} onChange={set("categoryId")} className={touchSelect}>
               <NativeSelectOption value="">No category</NativeSelectOption>
               {categories.map((c) => (
@@ -144,6 +146,23 @@ export function ProductFormDialog({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+          </FormField>
+
+          <FormField id="pf-supplier" label="Supplier" hint="Groups the reorder list" error={errors.supplier}>
+            <Input
+              id="pf-supplier"
+              list="pf-supplier-list"
+              value={values.supplier}
+              onChange={set("supplier")}
+              className={touchInput}
+              autoComplete="off"
+              {...invalid("supplier")}
+            />
+            <datalist id="pf-supplier-list">
+              {suppliers.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
           </FormField>
 
           <FormField id="pf-costPrice" label={`Cost (${currency})`} hint="What the shop pays" error={errors.costPrice}>

@@ -30,10 +30,17 @@ export type ShiftSummary = {
   totalSales: number;
   cashSales: number;
   cardSales: number;
+  /** Put on customers' accounts. */
+  creditSales: number;
   /** Refunds given in this shift, for sales from any shift. */
   refundCount: number;
   cashRefunds: number;
   cardRefunds: number;
+  /** Taken off customers' accounts: no money moved. */
+  creditRefunds: number;
+  /** Customers paying back their accounts. Cash counts in the drawer. */
+  accountCashReceived: number;
+  accountCardReceived: number;
   expectedCash: number;
   countedCash: number | null;
   note: string | null;

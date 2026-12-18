@@ -216,7 +216,8 @@ pub struct RefundItemInput {
 pub struct RefundInput {
     pub sale_id: i64,
     pub items: Vec<RefundItemInput>,
-    /// "cash" (from the drawer) or "card".
+    /// "cash" (from the drawer), "card", or "credit" (taken off the customer's
+    /// account; only for sales paid partly or wholly on credit).
     pub method: String,
     pub reason: String,
     /// The amount the admin saw. Must match what is worked out here.
@@ -242,7 +243,7 @@ pub async fn refund_sale(
 }
 
 pub(crate) async fn save_refund(pool: &Pool<Sqlite>, user: &SessionUser, input: &RefundInput) -> Result<RefundResult, String> {
-    if input.method != "cash" && input.method != "card" {
+    if !matches!(input.method.as_str(), "cash" | "card" | "credit") {
         return Err(format!("Unknown refund method: {}", input.method));
     }
     let reason = input.reason.trim();
@@ -297,6 +298,26 @@ pub(crate) async fn save_refund(pool: &Pool<Sqlite>, user: &SessionUser, input: 
     let split = split_refund(money, &lines, &qty)?;
     if split.total != input.expected_amount {
         return Err("The refund amount has changed. Close the refund and try again.".into());
+    }
+    if input.method == "credit" {
+        // Only what is still owed on this sale can come off the account.
+        let (on_credit, credited_back): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE sale_id = ?1 AND method = 'credit'),
+                    (SELECT COALESCE(SUM(amount), 0) FROM refunds WHERE sale_id = ?1 AND method = 'credit')",
+        )
+        .bind(input.sale_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if on_credit == 0 {
+            return Err("This sale was not on credit. Refund it in cash or by card.".into());
+        }
+        if split.total > on_credit - credited_back {
+            return Err(format!(
+                "At most {} of this sale can come off the account. Refund the rest in cash or by card.",
+                crate::money::format_amount(on_credit - credited_back)
+            ));
+        }
     }
 
     let refund_id = sqlx::query(
@@ -439,6 +460,7 @@ mod tests {
                 .collect(),
             bill_discount: 0,
             payments: vec![PaymentInput { method: "cash".into(), amount: total, reference: None }],
+            customer_id: None,
             expected_total: total,
         };
         save_sale(db, sale).await.unwrap().sale_id

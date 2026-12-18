@@ -19,6 +19,7 @@ export type Product = {
   sell_price: number;
   stock_qty: number;
   low_stock_at: number;
+  supplier: string | null;
   is_active: number; // 1 or 0
 };
 
@@ -93,7 +94,7 @@ export async function listProducts(query: ProductQuery): Promise<Product[]> {
   const db = await getDb();
   return db.select<Product[]>(
     `SELECT p.id, p.barcode, p.name, p.category_id, c.name AS category_name,
-            p.cost_price, p.sell_price, p.stock_qty, p.low_stock_at, p.is_active
+            p.cost_price, p.sell_price, p.stock_qty, p.low_stock_at, p.supplier, p.is_active
      FROM products p
      LEFT JOIN categories c ON c.id = p.category_id
      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
@@ -101,6 +102,15 @@ export async function listProducts(query: ProductQuery): Promise<Product[]> {
      LIMIT ${PRODUCT_LIST_LIMIT}`,
     params,
   );
+}
+
+/** Supplier names already used, for suggestions in the product form. */
+export async function listSuppliers(): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.select<{ supplier: string }[]>(
+    "SELECT DISTINCT supplier FROM products WHERE supplier IS NOT NULL ORDER BY supplier COLLATE NOCASE",
+  );
+  return rows.map((r) => r.supplier);
 }
 
 /** Saved in one transaction with its opening-stock movement (Rust: `create_product`). */
@@ -125,6 +135,7 @@ export async function updateProduct(id: number, p: ProductInput, active: boolean
       costPrice: p.costPrice,
       sellPrice: p.sellPrice,
       lowStockAt: p.lowStockAt,
+      supplier: p.supplier,
       isActive: active,
     },
   });
@@ -146,7 +157,7 @@ export async function findProductByBarcode(barcode: string): Promise<Product | n
   const db = await getDb();
   const rows = await db.select<Product[]>(
     `SELECT p.id, p.barcode, p.name, p.category_id, c.name AS category_name,
-            p.cost_price, p.sell_price, p.stock_qty, p.low_stock_at, p.is_active
+            p.cost_price, p.sell_price, p.stock_qty, p.low_stock_at, p.supplier, p.is_active
      FROM products p LEFT JOIN categories c ON c.id = p.category_id
      WHERE p.barcode = $1 AND p.is_active = 1`,
     [barcode.trim()],

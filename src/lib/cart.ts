@@ -155,7 +155,8 @@ export function cartTotals(cart: Cart, taxRateBp = 0): CartTotals {
 
 // ---------- Payment ----------
 
-export type PaymentMethod = "cash" | "card";
+/** "credit" puts the amount on a customer's account (credit book). */
+export type PaymentMethod = "cash" | "card" | "credit";
 
 export type Payment = {
   method: PaymentMethod;
@@ -172,8 +173,8 @@ export type PaymentSummary = {
 };
 
 /**
- * Checks payments against the bill. Only cash can give change: card payments
- * must not add up to more than the bill.
+ * Checks payments against the bill. Only cash can give change: card and credit
+ * payments must not add up to more than the bill.
  */
 export function summarisePayments(grandTotal: number, payments: Payment[]): PaymentSummary {
   assertWhole(grandTotal, "Total");
@@ -189,17 +190,18 @@ export function summarisePayments(grandTotal: number, payments: Payment[]): Paym
   const change = Math.max(0, paid - grandTotal);
 
   let error: string | null = null;
-  if (other > grandTotal) error = "Card payments cannot be more than the bill.";
+  if (other > grandTotal) error = "Card and credit payments cannot be more than the bill.";
   else if (payments.some((p) => p.amount === 0)) error = "Remove payments of zero.";
 
   return { paid, remaining, change: error ? 0 : change, canComplete: error === null && remaining === 0, error };
 }
 
-export type PaymentMode = "cash" | "card" | "split";
+export type PaymentMode = "cash" | "card" | "split" | "credit";
 
 /**
  * Turns what was typed in the payment dialog into payments. Card pays the whole
- * bill; split is card + cash. Empty or invalid amounts count as nothing.
+ * bill; split is card + cash; credit is any cash paid now with the rest on the
+ * customer's account. Empty or invalid amounts count as nothing.
  */
 export function buildPayments(
   mode: PaymentMode,
@@ -209,6 +211,13 @@ export function buildPayments(
   const amount = (text: string) => Math.max(parseMoney(text) ?? 0, 0);
   const reference = typed.reference.trim() || undefined;
   if (mode === "card") return [{ method: "card", amount: total, reference }];
+  if (mode === "credit") {
+    const paidNow = Math.min(amount(typed.cash), total);
+    const payments: Payment[] = [];
+    if (paidNow > 0) payments.push({ method: "cash", amount: paidNow });
+    if (total - paidNow > 0) payments.push({ method: "credit", amount: total - paidNow });
+    return payments;
+  }
   const payments: Payment[] = [];
   const card = mode === "split" ? amount(typed.card) : 0;
   const cash = amount(typed.cash);

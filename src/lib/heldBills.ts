@@ -41,7 +41,7 @@ export async function activeProductsById(ids: number[]): Promise<Map<number, Pro
   const db = await getDb();
   const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
   const rows = await db.select<Product[]>(
-    `SELECT id, barcode, name, category_id, NULL AS category_name, cost_price, sell_price, stock_qty, low_stock_at, is_active
+    `SELECT id, barcode, name, category_id, NULL AS category_name, cost_price, sell_price, stock_qty, low_stock_at, supplier, is_active
      FROM products WHERE is_active = 1 AND id IN (${placeholders})`,
     ids,
   );

@@ -12,6 +12,8 @@ export async function completeSale(args: {
   cart: Cart;
   payments: Payment[];
   expectedTotal: number;
+  /** The account credit goes on. */
+  customerId?: number | null;
 }): Promise<SaleResult> {
   await getDb();
   return invoke<SaleResult>("complete_sale", {
@@ -25,6 +27,7 @@ export async function completeSale(args: {
       billDiscount: args.cart.billDiscount,
       payments: args.payments.map((p) => ({ method: p.method, amount: p.amount, reference: p.reference ?? null })),
       expectedTotal: args.expectedTotal,
+      customerId: args.customerId ?? null,
     },
   });
 }

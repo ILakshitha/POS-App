@@ -164,6 +164,127 @@ pub(crate) async fn load_profit(pool: &Pool<Sqlite>, from: &str, to: &str) -> Re
     Ok(merge_profit(ProfitParts { sales, cost, refunds, returned_cost }))
 }
 
+// ---------- Product performance (admin only) ----------
+
+/// An item's share of the bill without tax, after the bill discount, for the
+/// units not returned: line_total * (subtotal - discount) / subtotal * kept / qty,
+/// rounded half up. Bill discounts are spread over items in proportion to their totals.
+pub(crate) fn item_revenue(line_total: i64, qty: i64, returned: i64, subtotal: i64, discount: i64) -> i64 {
+    let kept = (qty - returned).max(0);
+    if qty <= 0 || subtotal <= 0 || kept == 0 {
+        return 0;
+    }
+    let num = line_total as i128 * (subtotal - discount) as i128 * kept as i128;
+    let den = subtotal as i128 * qty as i128;
+    ((2 * num + den) / (2 * den)) as i64
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductPerformance {
+    pub product_id: i64,
+    pub name: String,
+    pub barcode: Option<String>,
+    pub category: Option<String>,
+    pub supplier: Option<String>,
+    pub is_active: bool,
+    pub stock_qty: i64,
+    /// Current cost price: stock_qty * cost_price is the money tied up in stock.
+    pub cost_price: i64,
+    /// In the range: units sold less units returned (by sale date).
+    pub qty_sold: i64,
+    /// Without tax, after discounts.
+    pub revenue: i64,
+    pub cost: i64,
+    pub profit: i64,
+    pub margin_bp: Option<i64>,
+    /// The latest sale of this product ever (not voided), "YYYY-MM-DD HH:MM:SS".
+    pub last_sold_at: Option<String>,
+    pub created_at: String,
+}
+
+/// Admin only: sales, cost and profit per product for sales made from `from`
+/// to `to`, with stock and the last sale date for every product that is active,
+/// in stock, or sold in the range.
+#[tauri::command]
+pub async fn product_performance(
+    db: State<'_, DbInstances>,
+    session: State<'_, Session>,
+    from: String,
+    to: String,
+) -> Result<Vec<ProductPerformance>, String> {
+    session.require_admin()?;
+    load_product_performance(&pool(&db).await?, &from, &to).await
+}
+
+pub(crate) async fn load_product_performance(pool: &Pool<Sqlite>, from: &str, to: &str) -> Result<Vec<ProductPerformance>, String> {
+    check_range(from, to)?;
+    type ProductRow = (i64, String, Option<String>, Option<String>, Option<String>, bool, i64, i64, String, Option<String>);
+    let products: Vec<ProductRow> = sqlx::query_as(
+        "SELECT p.id, p.name, p.barcode, c.name, p.supplier, p.is_active, p.stock_qty, p.cost_price, p.created_at,
+                (SELECT MAX(s.created_at) FROM sale_items si JOIN sales s ON s.id = si.sale_id
+                  WHERE si.product_id = p.id AND s.status <> 'voided')
+         FROM products p LEFT JOIN categories c ON c.id = p.category_id
+         ORDER BY p.name COLLATE NOCASE",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+
+    // (product, line total, qty, returned, unit cost, bill subtotal, bill discount)
+    type ItemRow = (i64, i64, i64, i64, i64, i64, i64);
+    let items: Vec<ItemRow> = sqlx::query_as(
+        "SELECT si.product_id, si.line_total, si.qty,
+                COALESCE((SELECT SUM(ri.qty) FROM refund_items ri WHERE ri.sale_item_id = si.id), 0),
+                COALESCE(si.unit_cost, p.cost_price), s.subtotal, s.discount_total
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         JOIN products p ON p.id = si.product_id
+         WHERE s.status <> 'voided' AND s.created_at >= ? AND s.created_at < date(?, '+1 day')",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+
+    let mut sold: BTreeMap<i64, (i64, i64, i64)> = BTreeMap::new(); // qty, revenue, cost
+    for (product_id, line_total, qty, returned, unit_cost, subtotal, discount) in items {
+        let kept = (qty - returned).max(0);
+        let entry = sold.entry(product_id).or_default();
+        entry.0 += kept;
+        entry.1 += item_revenue(line_total, qty, returned, subtotal, discount);
+        entry.2 += kept * unit_cost;
+    }
+
+    Ok(products
+        .into_iter()
+        .filter_map(|(id, name, barcode, category, supplier, is_active, stock_qty, cost_price, created_at, last_sold_at)| {
+            let (qty_sold, revenue, cost) = sold.get(&id).copied().unwrap_or_default();
+            if !is_active && stock_qty <= 0 && !sold.contains_key(&id) {
+                return None;
+            }
+            Some(ProductPerformance {
+                product_id: id,
+                name,
+                barcode,
+                category,
+                supplier,
+                is_active,
+                stock_qty,
+                cost_price,
+                qty_sold,
+                revenue,
+                cost,
+                profit: revenue - cost,
+                margin_bp: margin_bp(revenue - cost, revenue),
+                last_sold_at,
+                created_at,
+            })
+        })
+        .collect())
+}
+
 // ---------- Saving CSV files ----------
 
 /// A safe file name: letters, digits, dot, dash and underscore, ending in .csv.
@@ -254,6 +375,58 @@ mod tests {
     }
 
     #[test]
+    fn item_revenue_spreads_the_bill_discount() {
+        // Rs 100 line on a Rs 400 bill with Rs 40 off: the line gets Rs 10 off.
+        assert_eq!(item_revenue(10000, 4, 0, 40000, 4000), 9000);
+        // One of four units returned.
+        assert_eq!(item_revenue(10000, 4, 1, 40000, 4000), 6750);
+        // Rounds half up: 100 * 2/3 = 66.67.
+        assert_eq!(item_revenue(100, 1, 0, 300, 100), 67);
+        assert_eq!(item_revenue(100, 2, 2, 300, 0), 0);
+        assert_eq!(item_revenue(0, 1, 0, 0, 0), 0);
+    }
+
+    #[test]
+    fn performance_per_product() {
+        run(async {
+            let db = test_db_with_shift().await;
+            let pen = sqlx::query("INSERT INTO products (name, cost_price, sell_price, stock_qty, supplier) VALUES ('Pen', 60, 100, 10, 'Atlas')")
+                .execute(&db).await.unwrap().last_insert_rowid();
+            let ink = sqlx::query("INSERT INTO products (name, cost_price, sell_price, stock_qty) VALUES ('Ink', 150, 200, 5)")
+                .execute(&db).await.unwrap().last_insert_rowid();
+            sqlx::query("INSERT INTO products (name, cost_price, sell_price, stock_qty, is_active) VALUES ('Old', 10, 20, 0, 0)")
+                .execute(&db).await.unwrap();
+            // 3 pens (300) + bill discount 30 = 270.
+            save_sale(&db, SaleInput {
+                user_id: 1,
+                shift_id: 1,
+                lines: vec![SaleLineInput { product_id: pen, qty: 3, unit_price: 100, line_discount: 0 }],
+                bill_discount: 30,
+                payments: vec![PaymentInput { method: "cash".into(), amount: 270, reference: None }],
+                customer_id: None,
+                expected_total: 270,
+            }).await.unwrap();
+
+            let today: String = sqlx::query_scalar("SELECT date('now', 'localtime')").fetch_one(&db).await.unwrap();
+            let rows = load_product_performance(&db, &today, &today).await.unwrap();
+            // The inactive product with no stock and no sales is left out.
+            assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Ink", "Pen"]);
+            let p = rows.iter().find(|r| r.product_id == pen).unwrap();
+            assert_eq!((p.qty_sold, p.revenue, p.cost, p.profit, p.margin_bp), (3, 270, 180, 90, Some(3333)));
+            assert_eq!(p.supplier.as_deref(), Some("Atlas"));
+            assert!(p.last_sold_at.as_deref().unwrap().starts_with(&today));
+            let i = rows.iter().find(|r| r.product_id == ink).unwrap();
+            assert_eq!((i.qty_sold, i.revenue, i.last_sold_at.clone(), i.stock_qty, i.cost_price), (0, 0, None, 5, 150));
+
+            // Outside the range: no sales, but the last sale date is still known.
+            let old = load_product_performance(&db, "2020-01-01", "2020-01-31").await.unwrap();
+            let p = old.iter().find(|r| r.product_id == pen).unwrap();
+            assert_eq!((p.qty_sold, p.revenue), (0, 0));
+            assert!(p.last_sold_at.is_some());
+        });
+    }
+
+    #[test]
     fn merges_days() {
         let parts = ProfitParts {
             sales: vec![("2026-12-01".into(), 2, 10000), ("2026-12-02".into(), 1, 5000)],
@@ -283,6 +456,7 @@ mod tests {
                 lines: vec![SaleLineInput { product_id: id, qty: 4, unit_price: 100, line_discount: 0 }],
                 bill_discount: 0,
                 payments: vec![PaymentInput { method: "cash".into(), amount: 440, reference: None }],
+                customer_id: None,
                 expected_total: 440,
             }).await.unwrap();
             // The cost changes later: the report keeps the cost at the time of sale.

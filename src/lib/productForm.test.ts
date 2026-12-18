@@ -15,6 +15,7 @@ const valid: ProductFormValues = {
   costPrice: "1,100.00",
   sellPrice: "Rs 1,250.50",
   lowStockAt: "10",
+  supplier: "  Lanka   Milk Foods ",
   openingStock: "24",
 };
 
@@ -29,8 +30,16 @@ describe("validateProduct", () => {
         costPrice: 110000,
         sellPrice: 125050,
         lowStockAt: 10,
+        supplier: "Lanka Milk Foods",
       },
     });
+  });
+
+  it("stores no supplier as null and refuses very long names", () => {
+    expect(validateProduct({ ...valid, supplier: "   " })).toMatchObject({ ok: true, value: { supplier: null } });
+    const long = validateProduct({ ...valid, supplier: "x".repeat(81) });
+    expect(long.ok).toBe(false);
+    if (!long.ok) expect(long.errors.supplier).toMatch(/shorter/);
   });
 
   it("stores an empty barcode, category and cost as null, null and 0", () => {
@@ -89,8 +98,9 @@ describe("productToFormValues", () => {
       cost_price: 9000,
       sell_price: 125000,
       low_stock_at: 5,
+      supplier: "Unilever",
     });
-    expect(values).toMatchObject({ barcode: "", categoryId: "", costPrice: "90.00", sellPrice: "1,250.00" });
+    expect(values).toMatchObject({ barcode: "", categoryId: "", costPrice: "90.00", sellPrice: "1,250.00", supplier: "Unilever" });
     expect(validateProduct(values)).toMatchObject({ ok: true, value: { costPrice: 9000, sellPrice: 125000 } });
   });
 });

@@ -148,17 +148,17 @@ This phase turns the POS from a record of sales into a tool that tells the owner
 
 **Analytics:**
 
-- [ ] Today dashboard: sales, profit, number of bills and average bill value, compared with the same weekday last week
+- [x] Today dashboard: sales, profit, number of bills and average bill value, compared with the same weekday last week
 - [ ] Busiest hours by day of the week
-- [ ] Smart reorder list: days of stock left from actual sales speed, with a suggested order quantity grouped by supplier
-- [ ] Product performance: ABC analysis (top products by profit), dead stock (no sales in 30, 60 or 90 days, with the money tied up) and profit margin per product
+- [x] Smart reorder list: days of stock left from actual sales speed, with a suggested order quantity grouped by supplier
+- [x] Product performance: ABC analysis (top products by profit), dead stock (no sales in 30, 60 or 90 days, with the money tied up) and profit margin per product
 - [ ] Basket insights: items per bill over time, and products frequently bought together
 - [ ] Cashier control: cash difference per shift, plus voids, refunds and discounts per cashier, with a warning when they repeat
 - [ ] Trends: weekly and monthly sales, growth compared with last month, and each category's share
 
 **Value features:**
 
-- [ ] Credit book: customer accounts, credit sales, balances and payment reminders
+- [x] Credit book: customer accounts, credit sales, balances and payment reminders (reminders are a message to copy; sending by SMS comes with the SMS item below)
 - [ ] Daily summary to the owner's phone at closing time: total, profit and low stock
 - [ ] Digital receipts by SMS or WhatsApp, which also collect customer phone numbers
 - [ ] Loyalty points for customers with saved phone numbers

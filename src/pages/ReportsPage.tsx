@@ -1,11 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Download } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useLocation } from "react-router";
+import { TableCell, TableHead, TableRow } from "@/components/ui/table";
 import { ErrorBox } from "@/components/FormField";
 import { RangePicker } from "@/components/reports/RangePicker";
+import { R, ReportTable } from "@/components/reports/ReportTable";
+import { DeadStockReport, ProductsReport, ReorderReport } from "@/components/reports/InsightReports";
 import { useCurrency } from "@/hooks/useCatalog";
 import { can } from "@/lib/auth";
 import { toCsv } from "@/lib/csv";
@@ -15,8 +15,6 @@ import {
   bestSellersCsvRows,
   csvFileName,
   formatMargin,
-  lowStock,
-  lowStockCsvRows,
   profitCsvRows,
   profitReport,
   rangeError,
@@ -32,13 +30,15 @@ import {
 import { useCurrentUser } from "@/stores/authStore";
 import { cn } from "@/lib/utils";
 
-type Tab = "sales" | "best" | "low" | "profit";
+type Tab = "sales" | "best" | "reorder" | "profit" | "products" | "dead";
 type Notice = { tone: "ok" | "error"; text: string } | null;
 
 export default function ReportsPage() {
   const user = useCurrentUser();
   const admin = can(user, "seeCost");
-  const [tab, setTab] = useState<Tab>("sales");
+  // The Today page can open a tab directly.
+  const asked = (useLocation().state as { tab?: Tab } | null)?.tab;
+  const [tab, setTab] = useState<Tab>(asked && (admin || asked === "reorder") ? asked : "sales");
   const [range, setRange] = useState<DateRange>(() => rangeFor("7days", new Date()));
   const [preset, setPreset] = useState<RangePreset | null>("7days");
   const [notice, setNotice] = useState<Notice>(null);
@@ -47,9 +47,16 @@ export default function ReportsPage() {
   const tabs: { tab: Tab; label: string }[] = [
     { tab: "sales", label: "Sales by day" },
     { tab: "best", label: "Best sellers" },
-    { tab: "low", label: "Low stock" },
-    ...(admin ? [{ tab: "profit" as Tab, label: "Profit" }] : []),
+    { tab: "reorder", label: "Reorder" },
+    ...(admin
+      ? [
+          { tab: "profit" as Tab, label: "Profit" },
+          { tab: "products" as Tab, label: "Products" },
+          { tab: "dead" as Tab, label: "Dead stock" },
+        ]
+      : []),
   ];
+  const usesRange = tab === "sales" || tab === "best" || tab === "profit" || tab === "products";
 
   async function exportCsv(name: string, rows: string[][], withRange: boolean) {
     try {
@@ -63,7 +70,6 @@ export default function ReportsPage() {
   return (
     <div className="space-y-5">
       <h1 className="text-2xl font-semibold">Reports</h1>
-      <TodayCards admin={admin} />
 
       <div className="flex flex-wrap items-center gap-3">
         <div role="tablist" className="flex rounded-lg border p-1">
@@ -82,7 +88,7 @@ export default function ReportsPage() {
             </button>
           ))}
         </div>
-        {tab !== "low" && (
+        {usesRange && (
           <RangePicker
             range={range}
             preset={preset}
@@ -98,98 +104,21 @@ export default function ReportsPage() {
           {notice.text}
         </p>
       )}
-      {tab !== "low" && badRange ? (
+      {usesRange && badRange ? (
         <ErrorBox>{badRange}</ErrorBox>
       ) : (
         <>
           {tab === "sales" && <SalesByDay range={range} onExport={(rows) => exportCsv("sales", rows, true)} />}
           {tab === "best" && <BestSellers range={range} onExport={(rows) => exportCsv("best-sellers", rows, true)} />}
-          {tab === "low" && <LowStock onExport={(rows) => exportCsv("low-stock", rows, false)} />}
+          {tab === "reorder" && <ReorderReport onExport={(rows) => exportCsv("reorder", rows, false)} />}
           {tab === "profit" && admin && <Profit range={range} onExport={(rows) => exportCsv("profit", rows, true)} />}
+          {tab === "products" && admin && <ProductsReport range={range} onExport={(rows) => exportCsv("products", rows, true)} />}
+          {tab === "dead" && admin && <DeadStockReport onExport={(rows) => exportCsv("dead-stock", rows, false)} />}
         </>
       )}
     </div>
   );
 }
-
-function TodayCards({ admin }: { admin: boolean }) {
-  const currency = useCurrency();
-  const today = rangeFor("today", new Date());
-  const { data: days } = useQuery({ queryKey: ["reports", "sales", today], queryFn: () => salesByDay(today), staleTime: 0 });
-  const { data: profit } = useQuery({
-    queryKey: ["reports", "profit", today],
-    queryFn: () => profitReport(today),
-    enabled: admin,
-    staleTime: 0,
-  });
-  const { data: low } = useQuery({ queryKey: ["reports", "low"], queryFn: lowStock, staleTime: 0 });
-  const t = totalSalesDays(days ?? []);
-  const p = totalProfit(profit ?? []);
-  const money = (c: number) => formatMoney(c, currency);
-
-  return (
-    <div className={cn("grid gap-3", admin ? "grid-cols-5" : "grid-cols-4")}>
-      <Card label="Today's sales" value={money(t.net)} hint={t.refunds > 0 ? `${money(t.sales)} less ${money(t.refunds)} refunds` : undefined} />
-      <Card label="Bills today" value={String(t.saleCount)} />
-      <Card label="Cash taken today" value={money(t.cash)} hint={`Card ${money(t.card)}`} />
-      {admin && <Card label="Profit today" value={money(p.profit)} hint={`Margin ${formatMargin(p.marginBp)}`} />}
-      <Card label="To reorder" value={String(low?.length ?? 0)} hint="products at or below their alert" tone={low && low.length > 0 ? "warn" : undefined} />
-    </div>
-  );
-}
-
-function Card({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: "warn" }) {
-  return (
-    <div className={cn("rounded-xl border p-4", tone === "warn" && "border-amber-300 bg-amber-50")}>
-      <p className="text-sm text-muted-foreground">{label}</p>
-      <p className="text-2xl font-semibold tabular-nums">{value}</p>
-      {hint && <p className="truncate text-xs text-muted-foreground">{hint}</p>}
-    </div>
-  );
-}
-
-function ReportTable({
-  head,
-  children,
-  foot,
-  empty,
-  onExport,
-  loading,
-  error,
-}: {
-  head: ReactNode;
-  children: ReactNode;
-  foot?: ReactNode;
-  empty: boolean;
-  onExport: () => void;
-  loading: boolean;
-  error: unknown;
-}) {
-  if (error) return <ErrorBox>Could not load the report: {String(error)}</ErrorBox>;
-  if (loading) return <p className="text-muted-foreground">Loading…</p>;
-  return (
-    <div className="space-y-3">
-      <div className="flex justify-end">
-        <Button variant="outline" className="h-10 px-4 text-sm" onClick={onExport} disabled={empty}>
-          <Download /> Export CSV
-        </Button>
-      </div>
-      {empty ? (
-        <p className="py-10 text-center text-muted-foreground">Nothing to show for these dates.</p>
-      ) : (
-        <div className="rounded-lg border">
-          <Table className="text-base">
-            <TableHeader>{head}</TableHeader>
-            <TableBody>{children}</TableBody>
-            {foot && <TableFooter>{foot}</TableFooter>}
-          </Table>
-        </div>
-      )}
-    </div>
-  );
-}
-
-const R = "text-right tabular-nums";
 
 function SalesByDay({ range, onExport }: { range: DateRange; onExport: (rows: string[][]) => void }) {
   const currency = useCurrency();
@@ -203,6 +132,7 @@ function SalesByDay({ range, onExport }: { range: DateRange; onExport: (rows: st
       <TableCell className={R}>{money(d.sales)}</TableCell>
       <TableCell className={R}>{money(d.cash)}</TableCell>
       <TableCell className={R}>{money(d.card)}</TableCell>
+      <TableCell className={R}>{money(d.credit)}</TableCell>
       <TableCell className={R}>{d.refunds > 0 ? `−${money(d.refunds)}` : "—"}</TableCell>
       <TableCell className={cn(R, "font-semibold")}>{money(d.net)}</TableCell>
     </>
@@ -220,6 +150,7 @@ function SalesByDay({ range, onExport }: { range: DateRange; onExport: (rows: st
           <TableHead className="text-right">Sales</TableHead>
           <TableHead className="text-right">Cash</TableHead>
           <TableHead className="text-right">Card</TableHead>
+          <TableHead className="text-right">On account</TableHead>
           <TableHead className="text-right">Refunds</TableHead>
           <TableHead className="text-right">Net</TableHead>
         </TableRow>
@@ -259,44 +190,6 @@ function BestSellers({ range, onExport }: { range: DateRange; onExport: (rows: s
           <TableCell className="font-mono text-sm">{b.barcode ?? "—"}</TableCell>
           <TableCell className={R}>{b.qty}</TableCell>
           <TableCell className={R}>{formatMoney(b.amount, currency)}</TableCell>
-        </TableRow>
-      ))}
-    </ReportTable>
-  );
-}
-
-function LowStock({ onExport }: { onExport: (rows: string[][]) => void }) {
-  const { data: items = [], isLoading, error } = useQuery({ queryKey: ["reports", "low"], queryFn: lowStock, staleTime: 0 });
-  return (
-    <ReportTable
-      loading={isLoading}
-      error={error}
-      empty={items.length === 0}
-      onExport={() => onExport(lowStockCsvRows(items))}
-      head={
-        <TableRow>
-          <TableHead>Product</TableHead>
-          <TableHead>Category</TableHead>
-          <TableHead className="text-right">In stock</TableHead>
-          <TableHead className="text-right">Alert at</TableHead>
-          <TableHead className="text-right">Sold in 30 days</TableHead>
-        </TableRow>
-      }
-    >
-      {items.map((p) => (
-        <TableRow key={p.id}>
-          <TableCell className="font-medium">
-            {p.name}
-            {p.stock_qty <= 0 && (
-              <Badge variant="destructive" className="ml-2">
-                Out
-              </Badge>
-            )}
-          </TableCell>
-          <TableCell>{p.category_name ?? "—"}</TableCell>
-          <TableCell className={R}>{p.stock_qty}</TableCell>
-          <TableCell className={R}>{p.low_stock_at}</TableCell>
-          <TableCell className={R}>{p.sold_30d}</TableCell>
         </TableRow>
       ))}
     </ReportTable>

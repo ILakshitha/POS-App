@@ -9,7 +9,17 @@ import { ErrorBox } from "@/components/FormField";
 import { useCurrency } from "@/hooks/useCatalog";
 import { useCurrentShift } from "@/hooks/useShift";
 import { can } from "@/lib/auth";
-import { cashKept, getSaleDetail, refundInputs, refundSale, saleStateLabel, voidSale, type SaleDetail } from "@/lib/history";
+import {
+  cashKept,
+  getSaleDetail,
+  refundInputs,
+  refundMethods,
+  refundSale,
+  saleStateLabel,
+  voidSale,
+  type RefundMethod,
+  type SaleDetail,
+} from "@/lib/history";
 import { formatMoney } from "@/lib/money";
 import { printReceipt } from "@/lib/printing";
 import { splitRefund } from "@/lib/refund";
@@ -20,6 +30,7 @@ import { cn } from "@/lib/utils";
 type Mode = "view" | "refund" | "void";
 type Notice = { tone: "ok" | "error"; text: string } | null;
 
+const REFUND_LABEL: Record<RefundMethod, string> = { cash: "Cash", card: "Card", credit: "Off account" };
 const METHOD_LABEL: Record<string, string> = { cash: "Cash", card: "Card", credit: "On credit", bank_transfer: "Bank transfer" };
 
 export function SaleDetailDialog({ saleId, onClose }: { saleId: number | null; onClose: () => void }) {
@@ -81,6 +92,7 @@ export function SaleDetailDialog({ saleId, onClose }: { saleId: number | null; o
           {sale && (
             <DialogDescription>
               {shortDateTime(sale.created_at)} · {sale.cashier}
+              {sale.customer_name && ` · ${sale.customer_name}`}
             </DialogDescription>
           )}
         </DialogHeader>
@@ -193,7 +205,7 @@ function SaleView({ sale, money }: { sale: SaleDetail; money: (c: number) => str
             {sale.refunds.map((r) => (
               <li key={r.id} className="flex justify-between gap-4 py-1.5">
                 <span>
-                  {shortDateTime(r.created_at)} · {r.user_name} · {METHOD_LABEL[r.method]}
+                  {shortDateTime(r.created_at)} · {r.user_name} · {REFUND_LABEL[r.method]}
                   {r.reason && ` · ${r.reason}`}
                 </span>
                 <span className="tabular-nums">−{money(r.amount)}</span>
@@ -228,8 +240,8 @@ function RefundForm({
 }) {
   const { data: shift } = useCurrentShift();
   const [qty, setQty] = useState<number[]>(() => sale.items.map(() => 0));
-  const paidByCard = sale.payments.length > 0 && sale.payments.every((p) => p.method === "card");
-  const [method, setMethod] = useState<"cash" | "card">(paidByCard ? "card" : "cash");
+  const methods = refundMethods(sale.payments);
+  const [method, setMethod] = useState<RefundMethod>(methods[0]);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -294,8 +306,8 @@ function RefundForm({
       <div className="grid grid-cols-2 gap-4">
         <div>
           <p className="mb-1.5 text-sm font-medium">Give the money back as</p>
-          <div className="grid grid-cols-2 gap-2">
-            {(["cash", "card"] as const).map((m) => (
+          <div className={cn("grid gap-2", methods.length === 3 ? "grid-cols-3" : "grid-cols-2")}>
+            {methods.map((m) => (
               <button
                 key={m}
                 type="button"
@@ -306,7 +318,7 @@ function RefundForm({
                   method === m ? "border-primary bg-primary text-primary-foreground" : "active:bg-muted",
                 )}
               >
-                {m === "cash" ? "Cash from drawer" : "Back to card"}
+                {REFUND_LABEL[m]}
               </button>
             ))}
           </div>

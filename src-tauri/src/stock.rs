@@ -22,6 +22,14 @@ pub struct NewProduct {
     sell_price: i64,
     low_stock_at: i64,
     opening_stock: i64,
+    /// Who it is bought from, for the reorder list.
+    #[serde(default)]
+    supplier: Option<String>,
+}
+
+/// Trimmed, with an empty name stored as NULL.
+fn clean_supplier(s: Option<&str>) -> Option<String> {
+    s.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty())
 }
 
 /// Creates a product. Opening stock, if any, is logged as a stock movement.
@@ -55,8 +63,8 @@ async fn insert_product_in(
     }
 
     let product_id = sqlx::query(
-        "INSERT INTO products (barcode, name, category_id, cost_price, sell_price, stock_qty, low_stock_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO products (barcode, name, category_id, cost_price, sell_price, stock_qty, low_stock_at, supplier)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&product.barcode)
     .bind(product.name.trim())
@@ -65,6 +73,7 @@ async fn insert_product_in(
     .bind(product.sell_price)
     .bind(product.opening_stock)
     .bind(product.low_stock_at)
+    .bind(clean_supplier(product.supplier.as_deref()))
     .execute(&mut *conn)
     .await
     .map_err(db_error)?
@@ -97,7 +106,7 @@ fn check_details(name: &str, cost_price: i64, sell_price: i64, low_stock_at: i64
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductUpdate {
     id: i64,
@@ -108,6 +117,8 @@ pub struct ProductUpdate {
     sell_price: i64,
     low_stock_at: i64,
     is_active: bool,
+    #[serde(default)]
+    supplier: Option<String>,
 }
 
 /// Edits a product's details, prices and active flag: admin only. Stock is not
@@ -127,7 +138,7 @@ async fn save_product_details(pool: &Pool<Sqlite>, p: &ProductUpdate) -> Result<
     let found = sqlx::query(
         "UPDATE products
          SET barcode = ?, name = ?, category_id = ?, cost_price = ?, sell_price = ?,
-             low_stock_at = ?, is_active = ?, updated_at = datetime('now', 'localtime')
+             low_stock_at = ?, is_active = ?, supplier = ?, updated_at = datetime('now', 'localtime')
          WHERE id = ?",
     )
     .bind(&p.barcode)
@@ -137,6 +148,7 @@ async fn save_product_details(pool: &Pool<Sqlite>, p: &ProductUpdate) -> Result<
     .bind(p.sell_price)
     .bind(p.low_stock_at)
     .bind(p.is_active)
+    .bind(clean_supplier(p.supplier.as_deref()))
     .bind(p.id)
     .execute(pool)
     .await
@@ -159,6 +171,8 @@ pub struct ImportProduct {
     sell_price: i64,
     low_stock_at: i64,
     opening_stock: i64,
+    #[serde(default)]
+    supplier: Option<String>,
 }
 
 /// Imports products from a CSV, all or nothing: if any product fails, nothing is saved.
@@ -189,6 +203,7 @@ async fn import_all(pool: &Pool<Sqlite>, user_id: i64, products: Vec<ImportProdu
             sell_price: p.sell_price,
             low_stock_at: p.low_stock_at,
             opening_stock: p.opening_stock,
+            supplier: p.supplier.clone(),
         };
         insert_product_in(&mut tx, user_id, &product, "CSV import")
             .await
@@ -301,6 +316,7 @@ mod tests {
             sell_price: 12500,
             low_stock_at: 5,
             opening_stock,
+            supplier: None,
         }
     }
 
@@ -386,16 +402,21 @@ mod tests {
                 sell_price: 1500,
                 low_stock_at: 3,
                 is_active: false,
+                supplier: Some("  Ceylon   Tea Co ".into()),
             };
             save_product_details(&db, &edit).await.unwrap();
-            let row: (String, String, i64, i64, i64, bool) = sqlx::query_as(
-                "SELECT barcode, name, cost_price, sell_price, stock_qty, is_active FROM products WHERE id = ?",
+            let row: (String, String, i64, i64, i64, bool, Option<String>) = sqlx::query_as(
+                "SELECT barcode, name, cost_price, sell_price, stock_qty, is_active, supplier FROM products WHERE id = ?",
             )
             .bind(id)
             .fetch_one(&db)
             .await
             .unwrap();
-            assert_eq!(row, ("222".into(), "Renamed".into(), 900, 1500, 7, false));
+            assert_eq!(row, ("222".into(), "Renamed".into(), 900, 1500, 7, false, Some("Ceylon Tea Co".into())));
+            let blank = ProductUpdate { supplier: Some("   ".into()), ..edit.clone() };
+            save_product_details(&db, &blank).await.unwrap();
+            let supplier: Option<String> = sqlx::query_scalar("SELECT supplier FROM products WHERE id = ?").bind(id).fetch_one(&db).await.unwrap();
+            assert_eq!(supplier, None);
 
             assert!(save_product_details(&db, &ProductUpdate { sell_price: -1, ..edit }).await.is_err());
         });
@@ -448,6 +469,7 @@ mod tests {
             sell_price: 150,
             low_stock_at: 5,
             opening_stock: stock,
+            supplier: None,
         }
     }
 

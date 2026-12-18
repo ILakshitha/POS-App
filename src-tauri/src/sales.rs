@@ -46,6 +46,9 @@ pub struct SaleInput {
     pub lines: Vec<SaleLineInput>,
     pub bill_discount: i64,
     pub payments: Vec<PaymentInput>,
+    /// The customer's account. Required when any of the bill is on credit.
+    #[serde(default)]
+    pub customer_id: Option<i64>,
     /// The total the cashier saw and the customer is paying.
     pub expected_total: i64,
 }
@@ -87,7 +90,9 @@ pub(crate) fn totals(lines: &[(i64, i64, i64)], bill_discount: i64, tax_rate_bp:
     }
 }
 
-/// Checks the payments cover the bill and returns the change. Only cash gives change.
+/// Checks the payments cover the bill and returns the change. Only cash gives
+/// change; card and credit (put on the customer's account) cannot add up to
+/// more than the bill.
 pub(crate) fn settle(grand_total: i64, payments: &[PaymentInput]) -> Result<i64, String> {
     let mut cash = 0;
     let mut other = 0;
@@ -97,12 +102,12 @@ pub(crate) fn settle(grand_total: i64, payments: &[PaymentInput]) -> Result<i64,
         }
         match p.method.as_str() {
             "cash" => cash += p.amount,
-            "card" => other += p.amount,
+            "card" | "credit" => other += p.amount,
             m => return Err(format!("Unknown payment method: {m}")),
         }
     }
     if other > grand_total {
-        return Err("Card payments cannot be more than the bill.".into());
+        return Err("Card and credit payments cannot be more than the bill.".into());
     }
     let paid = cash + other;
     if paid < grand_total {
@@ -226,6 +231,19 @@ async fn save_in(conn: &mut SqliteConnection, sale: &SaleInput) -> Result<SaleRe
     }
     let change = settle(t.grand_total, &sale.payments)?;
 
+    if let Some(customer_id) = sale.customer_id {
+        let active: Option<i64> = sqlx::query_scalar("SELECT is_active FROM customers WHERE id = ?")
+            .bind(customer_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_error)?;
+        if active != Some(1) {
+            return Err("That customer account is closed or does not exist.".into());
+        }
+    } else if sale.payments.iter().any(|p| p.method == "credit") {
+        return Err("Choose the customer whose account the credit goes on.".into());
+    }
+
     // Invoice number: the next one for today, in local time.
     let today: String = sqlx::query_scalar("SELECT strftime('%Y%m%d', 'now', 'localtime')")
         .fetch_one(&mut *conn)
@@ -241,12 +259,13 @@ async fn save_in(conn: &mut SqliteConnection, sale: &SaleInput) -> Result<SaleRe
     let invoice_no = next_invoice_no(&today, last.as_deref());
 
     let sale_id = sqlx::query(
-        "INSERT INTO sales (invoice_no, user_id, shift_id, subtotal, discount_total, tax_total, grand_total, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'completed')",
+        "INSERT INTO sales (invoice_no, user_id, shift_id, customer_id, subtotal, discount_total, tax_total, grand_total, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed')",
     )
     .bind(&invoice_no)
     .bind(sale.user_id)
     .bind(sale.shift_id)
+    .bind(sale.customer_id)
     .bind(t.subtotal)
     .bind(t.bill_discount)
     .bind(t.tax_total)
@@ -388,7 +407,7 @@ mod tests {
 
     fn sale(lines: Vec<SaleLineInput>, bill_discount: i64, payments: Vec<PaymentInput>, expected_total: i64) -> SaleInput {
         // User 1 is the placeholder owner from migration 002.
-        SaleInput { user_id: 1, shift_id: 1, lines, bill_discount, payments, expected_total }
+        SaleInput { user_id: 1, shift_id: 1, lines, bill_discount, payments, customer_id: None, expected_total }
     }
 
     async fn count(db: &Pool<Sqlite>, table: &str) -> i64 {

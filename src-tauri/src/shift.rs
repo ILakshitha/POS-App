@@ -34,10 +34,17 @@ pub struct ShiftSummary {
     /// Cash kept from sales: cash handed over less the change given back.
     pub cash_sales: i64,
     pub card_sales: i64,
+    /// Put on customers' accounts (credit book).
+    pub credit_sales: i64,
     /// Refunds given in this shift (for sales from any shift).
     pub refund_count: i64,
     pub cash_refunds: i64,
     pub card_refunds: i64,
+    /// Refunds taken off customers' accounts: no money moved.
+    pub credit_refunds: i64,
+    /// Customers paying back their accounts in this shift.
+    pub account_cash_received: i64,
+    pub account_card_received: i64,
     pub expected_cash: i64,
     /// None until the shift is closed.
     pub counted_cash: Option<i64>,
@@ -51,9 +58,10 @@ impl ShiftSummary {
     }
 }
 
-/// The cash that should be in the drawer.
-pub(crate) fn expected_cash(opening_cash: i64, cash_sales: i64, cash_refunds: i64) -> i64 {
-    opening_cash + cash_sales - cash_refunds
+/// The cash that should be in the drawer. `cash_in` is cash kept from sales
+/// plus cash paid on accounts.
+pub(crate) fn expected_cash(opening_cash: i64, cash_in: i64, cash_refunds: i64) -> i64 {
+    opening_cash + cash_in - cash_refunds
 }
 
 fn check_cash(amount: i64) -> Result<(), String> {
@@ -108,10 +116,11 @@ pub(crate) async fn summarise(conn: &mut SqliteConnection, shift_id: i64) -> Res
         .await
         .map_err(db_error)?;
 
-    let (cash_sales, card_sales): (i64, i64) = sqlx::query_as(
+    let (cash_sales, card_sales, credit_sales): (i64, i64, i64) = sqlx::query_as(
         "SELECT
             COALESCE(SUM(CASE WHEN p.method = 'cash' THEN p.amount - p.change_given END), 0),
-            COALESCE(SUM(CASE WHEN p.method = 'card' THEN p.amount END), 0)
+            COALESCE(SUM(CASE WHEN p.method = 'card' THEN p.amount END), 0),
+            COALESCE(SUM(CASE WHEN p.method = 'credit' THEN p.amount END), 0)
          FROM payments p JOIN sales s ON s.id = p.sale_id
          WHERE s.shift_id = ? AND s.status <> 'voided'",
     )
@@ -120,11 +129,23 @@ pub(crate) async fn summarise(conn: &mut SqliteConnection, shift_id: i64) -> Res
     .await
     .map_err(db_error)?;
 
-    let (refund_count, cash_refunds, card_refunds): (i64, i64, i64) = sqlx::query_as(
+    let (refund_count, cash_refunds, card_refunds, credit_refunds): (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT COUNT(*),
             COALESCE(SUM(CASE WHEN method = 'cash' THEN amount END), 0),
-            COALESCE(SUM(CASE WHEN method = 'card' THEN amount END), 0)
+            COALESCE(SUM(CASE WHEN method = 'card' THEN amount END), 0),
+            COALESCE(SUM(CASE WHEN method = 'credit' THEN amount END), 0)
          FROM refunds WHERE shift_id = ?",
+    )
+    .bind(shift_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_error)?;
+
+    let (account_cash_received, account_card_received): (i64, i64) = sqlx::query_as(
+        "SELECT
+            COALESCE(SUM(CASE WHEN method = 'cash' THEN amount END), 0),
+            COALESCE(SUM(CASE WHEN method = 'card' THEN amount END), 0)
+         FROM credit_payments WHERE shift_id = ?",
     )
     .bind(shift_id)
     .fetch_one(&mut *conn)
@@ -146,10 +167,14 @@ pub(crate) async fn summarise(conn: &mut SqliteConnection, shift_id: i64) -> Res
         total_sales,
         cash_sales,
         card_sales,
+        credit_sales,
         refund_count,
         cash_refunds,
         card_refunds,
-        expected_cash: expected_cash(opening_cash, cash_sales, cash_refunds),
+        credit_refunds,
+        account_cash_received,
+        account_card_received,
+        expected_cash: expected_cash(opening_cash, cash_sales + account_cash_received, cash_refunds),
         counted_cash,
         note,
     })
@@ -347,6 +372,7 @@ mod tests {
                 .into_iter()
                 .map(|(method, amount)| PaymentInput { method: method.into(), amount, reference: None })
                 .collect(),
+            customer_id: None,
             expected_total: 500,
         };
         save_sale(db, sale).await.unwrap().sale_id

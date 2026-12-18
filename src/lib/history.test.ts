@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { cashKept, invoiceSearchPattern, refundInputs, saleStateLabel, type SaleDetail } from "./history";
+import { cashKept, invoiceSearchPattern, refundInputs, refundMethods, saleStateLabel, type SaleDetail } from "./history";
+
+describe("refundMethods", () => {
+  const pay = (method: string, amount = 100) => ({ method, amount, change_given: 0, reference: null });
+  it("offers the account first for sales on credit", () => {
+    expect(refundMethods([pay("cash"), pay("credit")])).toEqual(["credit", "cash", "card"]);
+  });
+  it("offers card first when the sale was all card", () => {
+    expect(refundMethods([pay("card")])).toEqual(["card", "cash"]);
+    expect(refundMethods([pay("card"), pay("cash")])).toEqual(["cash", "card"]);
+    expect(refundMethods([])).toEqual(["cash", "card"]);
+  });
+});
 
 describe("cashKept", () => {
   it("is cash handed over less change, ignoring card", () => {

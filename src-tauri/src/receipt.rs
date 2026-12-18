@@ -56,6 +56,8 @@ pub struct Receipt {
     pub tax_total: i64,
     pub grand_total: i64,
     pub payments: Vec<ReceiptPayment>,
+    /// The customer whose account the sale is on, if any.
+    pub customer: Option<String>,
     /// Printed in large letters at the top, e.g. "REPRINT" or "VOID".
     pub banner: Option<String>,
 }
@@ -149,16 +151,11 @@ fn method_label(method: &str) -> &str {
 }
 
 /// The ESC/POS bytes for a receipt. Add `DRAWER_KICK` separately if the drawer should open.
-pub fn render(receipt: &Receipt, columns: usize) -> Vec<u8> {
-    let mut o = Out { bytes: Vec::with_capacity(2048), width: columns };
-    let shop = &receipt.shop;
-
-    o.raw(INIT);
-    o.raw(CODE_PAGE_437);
-
-    // Header
+/// Banner (if any), shop name, address and phone, then a rule.
+fn shop_header(o: &mut Out, shop: &Shop, banner: Option<&str>) {
+    let columns = o.width;
     o.raw(ALIGN_CENTER);
-    if let Some(banner) = &receipt.banner {
+    if let Some(banner) = banner {
         o.raw(DOUBLE_SIZE);
         o.raw(BOLD_ON);
         o.line(banner);
@@ -182,6 +179,67 @@ pub fn render(receipt: &Receipt, columns: usize) -> Vec<u8> {
     }
     o.raw(ALIGN_LEFT);
     o.rule();
+}
+
+/// A payment made on a customer's account.
+#[derive(Debug, Clone)]
+pub struct AccountPaymentSlip {
+    pub payment_id: i64,
+    pub customer: String,
+    pub amount: i64,
+    pub method: String,
+    pub created_at: String,
+    pub cashier: String,
+    /// What the customer owes now.
+    pub balance: i64,
+}
+
+/// The slip given to a customer who pays on their account.
+pub fn render_account_payment(shop: &Shop, slip: &AccountPaymentSlip, columns: usize, reprint: bool) -> Vec<u8> {
+    let mut o = Out { bytes: Vec::with_capacity(1024), width: columns };
+    o.raw(INIT);
+    o.raw(CODE_PAGE_437);
+    shop_header(&mut o, shop, reprint.then_some("REPRINT"));
+    o.raw(ALIGN_CENTER);
+    o.raw(BOLD_ON);
+    o.line("ACCOUNT PAYMENT");
+    o.raw(BOLD_OFF);
+    o.raw(ALIGN_LEFT);
+    o.rule();
+    o.pair("Receipt", &format!("PAY-{:05}", slip.payment_id));
+    o.pair("Date", slip.created_at.get(..16).unwrap_or(&slip.created_at));
+    o.pair("Cashier", &slip.cashier);
+    for l in wrap(&format!("Customer: {}", slip.customer), columns) {
+        o.line(&l);
+    }
+    o.rule();
+    o.raw(BOLD_ON);
+    o.raw(DOUBLE_HEIGHT);
+    o.pair("PAID", &format_money(slip.amount, &shop.currency));
+    o.raw(NORMAL_SIZE);
+    o.raw(BOLD_OFF);
+    o.pair("Paid by", method_label(&slip.method));
+    o.rule();
+    o.raw(BOLD_ON);
+    if slip.balance > 0 {
+        o.pair("Balance owed", &format_money(slip.balance, &shop.currency));
+    } else {
+        o.pair("Balance owed", "Nothing");
+    }
+    o.raw(BOLD_OFF);
+    o.raw(b"\n\n\n");
+    o.raw(FEED_AND_CUT);
+    o.bytes
+}
+
+pub fn render(receipt: &Receipt, columns: usize) -> Vec<u8> {
+    let mut o = Out { bytes: Vec::with_capacity(2048), width: columns };
+    let shop = &receipt.shop;
+
+    o.raw(INIT);
+    o.raw(CODE_PAGE_437);
+
+    shop_header(&mut o, shop, receipt.banner.as_deref());
     o.pair("Invoice", &receipt.invoice_no);
     o.pair("Date", receipt.created_at.get(..16).unwrap_or(&receipt.created_at));
     o.pair("Cashier", &receipt.cashier);
@@ -231,6 +289,16 @@ pub fn render(receipt: &Receipt, columns: usize) -> Vec<u8> {
         o.raw(BOLD_ON);
         o.pair("Change", &format_amount(change));
         o.raw(BOLD_OFF);
+    }
+    if let Some(customer) = receipt.customer.as_deref() {
+        o.rule();
+        for l in wrap(&format!("Customer: {customer}"), columns) {
+            o.line(&l);
+        }
+        if receipt.payments.iter().any(|p| p.method == "credit") {
+            o.raw(b"\n");
+            o.line("Signature: _____________________");
+        }
     }
 
     // Footer
@@ -334,7 +402,19 @@ pub fn render_z_report(shop: &Shop, z: &ShiftSummary, columns: usize, reprint: b
     o.raw(BOLD_OFF);
     o.pair("Cash", &format_amount(z.cash_sales));
     o.pair("Card", &format_amount(z.card_sales));
+    if z.credit_sales > 0 {
+        o.pair("On account", &format_amount(z.credit_sales));
+    }
     o.rule();
+
+    if z.account_cash_received > 0 || z.account_card_received > 0 {
+        o.raw(BOLD_ON);
+        o.line("PAID ON ACCOUNTS");
+        o.raw(BOLD_OFF);
+        o.pair("Cash", &format_amount(z.account_cash_received));
+        o.pair("Card", &format_amount(z.account_card_received));
+        o.rule();
+    }
 
     if z.refund_count > 0 {
         o.raw(BOLD_ON);
@@ -343,6 +423,9 @@ pub fn render_z_report(shop: &Shop, z: &ShiftSummary, columns: usize, reprint: b
         o.pair("Refunds", &z.refund_count.to_string());
         o.pair("Cash", &format!("-{}", format_amount(z.cash_refunds)));
         o.pair("Card", &format!("-{}", format_amount(z.card_refunds)));
+        if z.credit_refunds > 0 {
+            o.pair("Off accounts", &format!("-{}", format_amount(z.credit_refunds)));
+        }
         o.rule();
     }
 
@@ -351,6 +434,9 @@ pub fn render_z_report(shop: &Shop, z: &ShiftSummary, columns: usize, reprint: b
     o.raw(BOLD_OFF);
     o.pair("Opening cash", &format_amount(z.opening_cash));
     o.pair("Cash sales", &format_amount(z.cash_sales));
+    if z.account_cash_received > 0 {
+        o.pair("Paid on accounts", &format_amount(z.account_cash_received));
+    }
     if z.cash_refunds > 0 {
         o.pair("Cash refunds", &format!("-{}", format_amount(z.cash_refunds)));
     }
@@ -409,8 +495,52 @@ mod tests {
                 ReceiptPayment { method: "card".into(), amount: 200000, change_given: 0, reference: Some("7781".into()) },
                 ReceiptPayment { method: "cash".into(), amount: 60000, change_given: 10000, reference: None },
             ],
+            customer: None,
             banner: None,
         }
+    }
+
+    #[test]
+    fn account_payment_slip() {
+        let slip = AccountPaymentSlip {
+            payment_id: 42,
+            customer: "Nimal Fernando".into(),
+            amount: 150000,
+            method: "cash".into(),
+            created_at: "2026-12-18 10:15:00".into(),
+            cashier: "Kamal".into(),
+            balance: 25000,
+        };
+        for columns in [48, 32] {
+            let bytes = render_account_payment(&shop(), &slip, columns, false);
+            let t = text(&bytes);
+            assert!(t.lines().all(|l| l.len() <= columns));
+            for want in ["Lanka Mini Mart", "ACCOUNT PAYMENT", "PAY-00042", "Customer: Nimal Fernando", "Rs 1,500.00", "Rs 250.00"] {
+                assert!(t.contains(want), "{want} on {columns}");
+            }
+            assert!(!t.contains("REPRINT"));
+            assert!(bytes.ends_with(FEED_AND_CUT));
+        }
+        let paid_up = AccountPaymentSlip { balance: 0, ..slip };
+        let t = text(&render_account_payment(&shop(), &paid_up, 48, true));
+        assert!(t.contains("REPRINT") && t.contains(&two_columns("Balance owed", "Nothing", 48)));
+    }
+
+    #[test]
+    fn credit_sale_names_the_customer_and_asks_for_a_signature() {
+        let mut r = receipt();
+        r.payments = vec![
+            ReceiptPayment { method: "cash".into(), amount: 50000, change_given: 0, reference: None },
+            ReceiptPayment { method: "credit".into(), amount: 200000, change_given: 0, reference: None },
+        ];
+        r.customer = Some("Nimal Fernando".into());
+        for columns in [48, 32] {
+            let t = text(&render(&r, columns));
+            assert!(t.lines().all(|l| l.len() <= columns));
+            assert!(t.contains(&two_columns("On credit", "2,000.00", columns)));
+            assert!(t.contains("Customer: Nimal Fernando") && t.contains("Signature:"));
+        }
+        assert!(!text(&render(&receipt(), 48)).contains("Customer:"));
     }
 
     /// The printable text, with ESC/POS commands removed.
@@ -518,8 +648,12 @@ mod tests {
             cash_sales: 845000,
             card_sales: 400000,
             refund_count: 0,
+            credit_sales: 0,
             cash_refunds: 0,
             card_refunds: 0,
+            credit_refunds: 0,
+            account_cash_received: 0,
+            account_card_received: 0,
             expected_cash: 1345000,
             counted_cash: Some(1344000),
             note: Some("One Rs 1,000 note missing".into()),
@@ -556,5 +690,17 @@ mod tests {
         refunds.card_refunds = 5000;
         let t = text(&render_z_report(&shop(), &refunds, 48, false));
         assert!(t.contains("REFUNDS") && t.contains(&two_columns("Cash refunds", "-150.00", 48)));
+        assert!(!t.contains("On account") && !t.contains("PAID ON ACCOUNTS"));
+
+        let mut credit = z_summary();
+        credit.credit_sales = 120000;
+        credit.account_cash_received = 30000;
+        credit.refund_count = 1;
+        credit.credit_refunds = 2500;
+        let t = text(&render_z_report(&shop(), &credit, 32, false));
+        assert!(t.lines().all(|l| l.len() <= 32));
+        assert!(t.contains(&two_columns("On account", "1,200.00", 32)));
+        assert!(t.contains("PAID ON ACCOUNTS") && t.contains(&two_columns("Paid on accounts", "300.00", 32)));
+        assert!(t.contains(&two_columns("Off accounts", "-25.00", 32)));
     }
 }

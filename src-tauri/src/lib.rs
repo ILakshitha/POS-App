@@ -1,5 +1,6 @@
 mod auth;
 mod backup;
+mod credit;
 mod db;
 mod money;
 mod printer;
@@ -23,6 +24,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str, &str)] = &[
     (3, "printing", include_str!("../migrations/003_printing.sql")),
     (4, "shifts", include_str!("../migrations/004_shifts.sql")),
     (5, "refunds", include_str!("../migrations/005_refunds.sql")),
+    (6, "credit", include_str!("../migrations/006_credit.sql")),
 ];
 
 fn migrations() -> Vec<Migration> {
@@ -71,6 +73,52 @@ fn updater_configured(config: &tauri::Config) -> bool {
 #[tauri::command]
 fn updates_enabled(app: tauri::AppHandle) -> bool {
     cfg!(desktop) && updater_configured(app.config())
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::MIGRATIONS;
+
+    /// Migration 6 rebuilds the refund tables: existing refunds must survive it.
+    #[test]
+    fn credit_migration_keeps_refunds() {
+        tauri::async_runtime::block_on(async {
+            let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+            for (version, _, sql) in MIGRATIONS {
+                if *version < 6 {
+                    sqlx::raw_sql(*sql).execute(&db).await.unwrap();
+                }
+            }
+            sqlx::raw_sql(
+                "INSERT INTO shifts (id, user_id) VALUES (1, 1);
+                 INSERT INTO products (id, name, sell_price) VALUES (1, 'Tea', 250);
+                 INSERT INTO sales (id, invoice_no, user_id, shift_id, subtotal, grand_total) VALUES (1, 'INV-1', 1, 1, 500, 500);
+                 INSERT INTO sale_items (id, sale_id, product_id, product_name, unit_price, qty, line_total) VALUES (1, 1, 1, 'Tea', 250, 2, 500);
+                 INSERT INTO refunds (id, sale_id, user_id, shift_id, method, amount, reason) VALUES (7, 1, 1, 1, 'cash', 250, 'broken');
+                 INSERT INTO refund_items (id, refund_id, sale_item_id, qty, amount) VALUES (9, 7, 1, 1, 250);",
+            )
+            .execute(&db)
+            .await
+            .unwrap();
+
+            sqlx::raw_sql(MIGRATIONS[5].2).execute(&db).await.unwrap();
+
+            let refund: (i64, String, i64, String) =
+                sqlx::query_as("SELECT id, method, amount, reason FROM refunds").fetch_one(&db).await.unwrap();
+            assert_eq!(refund, (7, "cash".into(), 250, "broken".into()));
+            let item: (i64, i64, i64) = sqlx::query_as("SELECT id, refund_id, qty FROM refund_items").fetch_one(&db).await.unwrap();
+            assert_eq!(item, (9, 7, 1));
+            // New refunds get new ids, and may now go back onto an account.
+            let id = sqlx::query("INSERT INTO refunds (sale_id, user_id, shift_id, method, amount) VALUES (1, 1, 1, 'credit', 250)")
+                .execute(&db)
+                .await
+                .unwrap()
+                .last_insert_rowid();
+            assert_eq!(id, 8);
+            let fk: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check").fetch_all(&db).await.unwrap();
+            assert!(fk.is_empty(), "{fk:?}");
+        });
+    }
 }
 
 #[cfg(test)]
@@ -129,12 +177,15 @@ pub fn run() {
             refunds::void_sale,
             refunds::refund_sale,
             reports::profit_report,
+            reports::product_performance,
             reports::save_csv,
             backup::list_backups,
             backup::backup_now,
             backup::set_backup_dir,
             backup::restore_backup,
             updates_enabled,
+            credit::save_customer,
+            credit::receive_account_payment,
             stock::create_product,
             stock::update_product,
             stock::adjust_stock,
@@ -144,6 +195,7 @@ pub fn run() {
             printer::print_test_page,
             printer::open_cash_drawer,
             printer::print_z_report,
+            printer::print_account_payment,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

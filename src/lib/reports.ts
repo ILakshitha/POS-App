@@ -1,5 +1,4 @@
-// Reports. Sales, best sellers and low stock have no cost prices, so they are
-// read here. Profit is admin only and comes from the Rust command `profit_report`,
+// Reports. Sales and best sellers have no cost prices, so they are read here. Profit is admin only and comes from the Rust command `profit_report`,
 // which checks the role. All amounts are cents.
 
 import { invoke } from "@tauri-apps/api/core";
@@ -67,13 +66,15 @@ export type SalesDay = {
   /** Cash kept (handed over less change) and card. */
   cash: number;
   card: number;
+  /** Put on customer accounts. */
+  credit: number;
   /** Refunds given that day, for sales of any day. */
   refunds: number;
   /** sales - refunds */
   net: number;
 };
 
-type SalesRow = { day: string; sale_count: number; sales: number; cash: number; card: number };
+type SalesRow = { day: string; sale_count: number; sales: number; cash: number; card: number; credit?: number };
 type RefundRow = { day: string; refunds: number };
 
 /** One row per day, oldest first. Days with only refunds are included. */
@@ -82,7 +83,7 @@ export function mergeSalesDays(sales: SalesRow[], refunds: RefundRow[]): SalesDa
   const at = (day: string) => {
     let row = days.get(day);
     if (!row) {
-      row = { day, saleCount: 0, sales: 0, cash: 0, card: 0, refunds: 0, net: 0 };
+      row = { day, saleCount: 0, sales: 0, cash: 0, card: 0, credit: 0, refunds: 0, net: 0 };
       days.set(day, row);
     }
     return row;
@@ -93,6 +94,7 @@ export function mergeSalesDays(sales: SalesRow[], refunds: RefundRow[]): SalesDa
     row.sales += s.sales;
     row.cash += s.cash;
     row.card += s.card;
+    row.credit += s.credit ?? 0;
   }
   for (const r of refunds) at(r.day).refunds += r.refunds;
   return [...days.values()]
@@ -102,12 +104,13 @@ export function mergeSalesDays(sales: SalesRow[], refunds: RefundRow[]): SalesDa
 
 /** Column totals of a report. `day` becomes "Total". */
 export function totalSalesDays(days: SalesDay[]): SalesDay {
-  const total: SalesDay = { day: "Total", saleCount: 0, sales: 0, cash: 0, card: 0, refunds: 0, net: 0 };
+  const total: SalesDay = { day: "Total", saleCount: 0, sales: 0, cash: 0, card: 0, credit: 0, refunds: 0, net: 0 };
   for (const d of days) {
     total.saleCount += d.saleCount;
     total.sales += d.sales;
     total.cash += d.cash;
     total.card += d.card;
+    total.credit += d.credit;
     total.refunds += d.refunds;
     total.net += d.net;
   }
@@ -124,12 +127,14 @@ export async function salesByDay(range: DateRange): Promise<SalesDay[]> {
             COUNT(*) AS sale_count,
             SUM(s.grand_total) AS sales,
             COALESCE(SUM(p.cash), 0) AS cash,
-            COALESCE(SUM(p.card), 0) AS card
+            COALESCE(SUM(p.card), 0) AS card,
+            COALESCE(SUM(p.credit), 0) AS credit
      FROM sales s
      LEFT JOIN (
        SELECT sale_id,
               SUM(CASE WHEN method = 'cash' THEN amount - change_given ELSE 0 END) AS cash,
-              SUM(CASE WHEN method = 'card' THEN amount ELSE 0 END) AS card
+              SUM(CASE WHEN method = 'card' THEN amount ELSE 0 END) AS card,
+              SUM(CASE WHEN method = 'credit' THEN amount ELSE 0 END) AS credit
        FROM payments GROUP BY sale_id
      ) p ON p.sale_id = s.id
      WHERE s.status <> 'voided' AND ${IN_RANGE("s.created_at")}
@@ -159,48 +164,23 @@ export type BestSeller = {
 export async function bestSellers(range: DateRange, limit = 50): Promise<BestSeller[]> {
   const db = await getDb();
   return db.select<BestSeller[]>(
-    `SELECT p.id AS product_id, p.name, p.barcode,
-            SUM(si.qty - COALESCE(r.qty, 0)) AS qty,
-            SUM((si.line_total * (si.qty - COALESCE(r.qty, 0)) + si.qty / 2) / si.qty) AS amount
-     FROM sale_items si
-     JOIN sales s ON s.id = si.sale_id
-     JOIN products p ON p.id = si.product_id
-     LEFT JOIN (SELECT sale_item_id, SUM(qty) AS qty FROM refund_items GROUP BY sale_item_id) r
-       ON r.sale_item_id = si.id
-     WHERE s.status <> 'voided' AND ${IN_RANGE("s.created_at")}
-     GROUP BY p.id
-     HAVING qty > 0
-     ORDER BY qty DESC, amount DESC, p.name COLLATE NOCASE
+    // Wrapped so WHERE and ORDER BY see only the totals (si.qty and r.qty would be ambiguous).
+    `SELECT * FROM (
+       SELECT p.id AS product_id, p.name, p.barcode,
+              SUM(si.qty - COALESCE(r.returned, 0)) AS qty,
+              SUM((si.line_total * (si.qty - COALESCE(r.returned, 0)) + si.qty / 2) / si.qty) AS amount
+       FROM sale_items si
+       JOIN sales s ON s.id = si.sale_id
+       JOIN products p ON p.id = si.product_id
+       LEFT JOIN (SELECT sale_item_id, SUM(qty) AS returned FROM refund_items GROUP BY sale_item_id) r
+         ON r.sale_item_id = si.id
+       WHERE s.status <> 'voided' AND ${IN_RANGE("s.created_at")}
+       GROUP BY p.id
+     ) t
+     WHERE t.qty > 0
+     ORDER BY t.qty DESC, t.amount DESC, t.name COLLATE NOCASE
      LIMIT ${Math.trunc(limit)}`,
     [range.from, range.to],
-  );
-}
-
-// ---------- Low stock ----------
-
-export type LowStockItem = {
-  id: number;
-  name: string;
-  barcode: string | null;
-  category_name: string | null;
-  stock_qty: number;
-  low_stock_at: number;
-  /** Units sold in the last 30 days, less refunds. */
-  sold_30d: number;
-};
-
-export async function lowStock(): Promise<LowStockItem[]> {
-  const db = await getDb();
-  return db.select<LowStockItem[]>(
-    `SELECT p.id, p.name, p.barcode, c.name AS category_name, p.stock_qty, p.low_stock_at,
-            COALESCE((
-              SELECT SUM(-m.change_qty) FROM stock_movements m
-              WHERE m.product_id = p.id AND m.reason IN ('sale', 'return', 'void')
-                AND m.created_at >= datetime('now', 'localtime', '-30 days')
-            ), 0) AS sold_30d
-     FROM products p LEFT JOIN categories c ON c.id = p.category_id
-     WHERE p.is_active = 1 AND p.stock_qty <= p.low_stock_at
-     ORDER BY p.stock_qty - p.low_stock_at, p.name COLLATE NOCASE`,
   );
 }
 
@@ -256,8 +236,17 @@ const money = formatPlainAmount;
 export function salesCsvRows(days: SalesDay[]): string[][] {
   const rows = [...days, totalSalesDays(days)];
   return [
-    ["Date", "Sales", "Sales total", "Cash", "Card", "Refunds", "Net"],
-    ...rows.map((d) => [d.day, String(d.saleCount), money(d.sales), money(d.cash), money(d.card), money(d.refunds), money(d.net)]),
+    ["Date", "Sales", "Sales total", "Cash", "Card", "On account", "Refunds", "Net"],
+    ...rows.map((d) => [
+      d.day,
+      String(d.saleCount),
+      money(d.sales),
+      money(d.cash),
+      money(d.card),
+      money(d.credit),
+      money(d.refunds),
+      money(d.net),
+    ]),
   ];
 }
 
@@ -265,13 +254,6 @@ export function bestSellersCsvRows(items: BestSeller[]): string[][] {
   return [
     ["Rank", "Product", "Barcode", "Units sold", "Sales"],
     ...items.map((b, i) => [String(i + 1), b.name, b.barcode ?? "", String(b.qty), money(b.amount)]),
-  ];
-}
-
-export function lowStockCsvRows(items: LowStockItem[]): string[][] {
-  return [
-    ["Product", "Barcode", "Category", "In stock", "Alert at", "Sold in 30 days"],
-    ...items.map((p) => [p.name, p.barcode ?? "", p.category_name ?? "", String(p.stock_qty), String(p.low_stock_at), String(p.sold_30d)]),
   ];
 }
 
